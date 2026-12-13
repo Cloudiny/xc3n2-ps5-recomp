@@ -1,0 +1,18 @@
+xc3n2-ps5-recomp — Author Attribution & Appropriate Legal Notices
+License: GNU General Public License v3.0 or later (GPL-3.0-or-later)
+
+In accordance with Section 7(b) of the GNU General Public License v3.0 ("requiring
+preservation of specified reasonable legal notices or author attributions in that
+material or in the Appropriate Legal Notices displayed by works containing it"):
+
+1. The PS5 port engineering layer, Builder application, and packaging tooling are
+   authored and maintained by Cloudiny (https://github.com/Cloudiny).
+2. The following elements constitute Appropriate Legal Notices under GPLv3 Section 7(b)
+   and MUST NOT be removed or obscured in redistributed or modified builds:
+   - Startup boot toast in eboot.bin: "PS5 PORT // GITHUB.COM/CLOUDINY"
+   - Control Deck / in-game PS5 options menu attribution subtitle ("github.com/Cloudiny")
+   - Startup log attribution banner emitted via ps5/port_legal_notice.h
+   - Builder desktop application attribution and official repository link
+3. This notice grants no rights to any copyrighted game data, ROM dumps, encryption
+   keys, or trademarks belonging to Nintendo, Sony Interactive Entertainment, or
+   third-party studios.
