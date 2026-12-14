@@ -8,7 +8,7 @@ Scans every bf3*.arh/.ard archive pair under ``--game-dir`` for:
   - ``*.pck``   (NDSR shader packs)
   - ``*.wismt`` (nested ``xbc1`` HCPS containers)
   - ``*.wismda`` (multi-``xbc1`` map archives containing battlefield/world 3D shaders)
-  - ``*.wimdo``, ``*.wiefxa``, ``*.wipac`` (embedded HCPS shaders)
+  - ``*.wimdo``, ``*.wiefxa``, ``*.wipac`` (embedded HCPS, standalone NVN2, and ``cmp\x00zlib`` ``BlShaderArchive`` shaders)
 Plus built-in NVN2 shaders embedded in decompressed ``exefs/main``.
 
 Writes ``code/<sha1_16>.bin``, ``ctrl/<sha1_16>.bin``, and ``unique.tsv`` ready for
@@ -222,6 +222,45 @@ def _scan_standalone_nvn2(buf: bytes, out_dir: str, rows: list[tuple[str, str, i
         cp = buf.find(magic, cp + 4)
 
 
+def _scan_embedded(
+    buf: bytes,
+    out_dir: str,
+    rows: list[tuple[str, str, int, int, str, str]],
+    tag: str,
+    *,
+    allow_standalone: bool,
+) -> None:
+    """Scan an uncompressed container buffer for NDSR, HCPS, and optional standalone NVN2 blocks."""
+    if buf[:4] == b"NDSR":
+        for code, ctrl in ndsr_blocks(buf):
+            _emit(out_dir, rows, code, ctrl, tag)
+    hp = buf.find(b"HCPS")
+    while hp >= 0:
+        for code, ctrl in hcps_blocks(buf[hp:]):
+            _emit(out_dir, rows, code, ctrl, tag)
+        hp = buf.find(b"HCPS", hp + 4)
+    if allow_standalone and b"\x34\x12\x76\x98" in buf:
+        _scan_standalone_nvn2(buf, out_dir, rows, tag)
+
+
+def _scan_cmp_zlib(buf: bytes, out_dir: str, rows: list[tuple[str, str, int, int, str, str]], tag: str) -> None:
+    """Decompress ``cmp\\x00zlib`` sub-blocks (e.g. ``BlShaderArchive`` inside ``.wipac``/``.wiefxa``)."""
+    n = len(buf)
+    pos = buf.find(b"cmp\x00zlib")
+    while pos >= 0:
+        if pos + 16 <= n:
+            csz, usz = struct.unpack_from("<II", buf, pos + 8)
+            if 0 < csz <= n - (pos + 16) and 0 < usz < 64 * 1024 * 1024:
+                try:
+                    sub = zlib.decompress(buf[pos + 16 : pos + 16 + csz])
+                    _scan_embedded(sub, out_dir, rows, tag, allow_standalone=True)
+                    pos = buf.find(b"cmp\x00zlib", pos + 16 + csz)
+                    continue
+                except Exception:
+                    pass
+        pos = buf.find(b"cmp\x00zlib", pos + 8)
+
+
 def _scan_multi_xbc1(raw: bytes, out_dir: str, rows: list[tuple[str, str, int, int, str, str]], tag: str) -> None:
     """Scan all back-to-back ``xbc1`` streams in a large container (e.g. ``.wismda``)."""
     n = len(raw)
@@ -232,14 +271,9 @@ def _scan_multi_xbc1(raw: bytes, out_dir: str, rows: list[tuple[str, str, int, i
             if ver in (1, 3) and 0 < c2 <= n - (o + 0x30) and u2 < 64 * 1024 * 1024:
                 try:
                     sub = dec_xbc1(raw, o)
-                    if sub[:4] == b"NDSR":
-                        for code, ctrl in ndsr_blocks(sub):
-                            _emit(out_dir, rows, code, ctrl, tag)
-                    hp = sub.find(b"HCPS")
-                    while hp >= 0:
-                        for code, ctrl in hcps_blocks(sub[hp:]):
-                            _emit(out_dir, rows, code, ctrl, tag)
-                        hp = sub.find(b"HCPS", hp + 4)
+                    _scan_embedded(sub, out_dir, rows, tag, allow_standalone=False)
+                    if b"cmp\x00zlib" in sub:
+                        _scan_cmp_zlib(sub, out_dir, rows, tag)
                 except Exception:
                     pass
                 o = raw.find(b"xbc1", o + 0x30 + c2)
@@ -271,15 +305,11 @@ def _scan_job(job: tuple[str, str, list[str], str]) -> tuple[list[tuple[str, str
                     for code, ctrl in ndsr_blocks(d):
                         _emit(out_dir, rows, code, ctrl, tag)
                 else:
-                    # Direct embedded HCPS (e.g. .wimdo, .wiefxa, .wipac)
-                    hp = d.find(b"HCPS")
-                    while hp >= 0:
-                        for code, ctrl in hcps_blocks(d[hp:]):
-                            _emit(out_dir, rows, code, ctrl, tag)
-                        hp = d.find(b"HCPS", hp + 4)
-                    # Standalone NVN2 shaders inside ARC\x00 packs (e.g. effect/cmn_assets.wipac)
-                    if name.endswith((".wipac", ".wiefxa")) and b"\x34\x12\x76\x98" in d:
-                        _scan_standalone_nvn2(d, out_dir, rows, tag)
+                    # Direct embedded HCPS + standalone NVN2 shaders (e.g. .wimdo, .wiefxa, .wipac)
+                    _scan_embedded(d, out_dir, rows, tag, allow_standalone=name.endswith((".wipac", ".wiefxa")))
+                    # Zlib-compressed BlShaderArchive blocks inside Firehawk .wipac/.wiefxa packs
+                    if b"cmp\x00zlib" in d:
+                        _scan_cmp_zlib(d, out_dir, rows, tag)
                     # Nested xbc1 streams (e.g. .wismt)
                     if b"xbc1" in d:
                         _scan_multi_xbc1(d, out_dir, rows, tag)
@@ -345,6 +375,8 @@ def _extract_main_embedded_shaders(game_dir: Path, out_dir: str) -> list[tuple[s
 def find_archives(game_dir: Path) -> list[tuple[str, str]]:
     found: dict[str, tuple[str, str]] = {}
     search_roots = [game_dir / "dlc", game_dir / "program" / "1" / "romfs", game_dir / "romfs"]
+    if game_dir.parent.name == "program" and (game_dir.parent.parent / "dlc").is_dir():
+        search_roots.append(game_dir.parent.parent / "dlc")
     if not any(r.is_dir() for r in search_roots):
         search_roots = [game_dir]
     for sroot in search_roots:

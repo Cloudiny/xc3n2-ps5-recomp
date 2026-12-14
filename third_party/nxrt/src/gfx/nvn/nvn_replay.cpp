@@ -5480,6 +5480,115 @@ bool begin_draw(int mode, bool indexed, int index_type, VkPrimitiveTopology* top
                 voff[binding] = br.offset;
                 vsize[binding] = vb.size ? std::min<VkDeviceSize>(vb.size, br.avail) : br.avail;
                 vstride[binding] = want_stride;
+                // AMD RDNA2 (PS5 RADV) requires 4-byte alignment for 32-bit vertex attribute fetches
+                // (VUID-vkCmdDrawIndexed-None-02721). Switch 2 / XC3 DLC4 packs some static vertex buffers
+                // with 2-byte-aligned base offsets (offset % 4 == 2, after odd-length uint16 index buffers)
+                // or 2-byte-aligned strides (e.g. stride = 34 with R32G32B32_SFLOAT, misaligning every odd vertex).
+                // Realign / repack those into a cached 16-byte-aligned GPU buffer with stride rounded up to a
+                // multiple of 4 (vkCmdBindVertexBuffers2 uses dynamic stride) so RADV reads exact float32 coords.
+                const bool need_off_align = vb.addr && (voff[binding] & 3u) != 0;
+                bool need_stride_align = false;
+                if (vb.addr && want_stride > 0 && (want_stride & 3u) != 0 && vsize[binding] > 0) {
+                    for (uint32_t ai = 0; ai < S.attr_count && ai < 16; ++ai) {
+                        if (S.attr[ai].stream == binding && (S.attr[ai].relative_offset & 3u) == 0) {
+                            const uint32_t fmt = static_cast<uint32_t>(S.attr[ai].format);
+                            // 32-bit component formats in NVN (R32/RG32/RGB32/RGBA32 float/int/uint)
+                            if (fmt == 22u || fmt == 23u || fmt == 24u || fmt == 34u || fmt == 35u || fmt == 36u ||
+                                fmt == 55u || fmt == 56u || fmt == 57u || fmt == 68u || fmt == 69u || fmt == 70u ||
+                                fmt == 100u || fmt == 101u || fmt == 102u) {
+                                need_stride_align = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if ((need_off_align || need_stride_align) && vsize[binding] > 0) {
+                    const VkDeviceSize dst_stride = need_stride_align ? ((want_stride + 3u) & ~VkDeviceSize(3u)) : want_stride;
+                    const uint64_t num_verts = need_stride_align ? (vsize[binding] / want_stride) : 0;
+                    const VkDeviceSize dst_size = need_stride_align ? (num_verts * dst_stride) : vsize[binding];
+                    if (dst_size > 0 && dst_size <= (16ull << 20)) {
+                        const uint8_t* host = static_cast<const uint8_t*>(host_ptr(vb.addr));
+                        if (host) {
+                            struct AlignedVbKey {
+                                uint64_t addr;
+                                uint64_t size;
+                                uint64_t stride;
+                                bool operator==(const AlignedVbKey& o) const {
+                                    return addr == o.addr && size == o.size && stride == o.stride;
+                                }
+                            };
+                            struct AlignedVbHash {
+                                size_t operator()(const AlignedVbKey& k) const {
+                                    return std::hash<uint64_t>{}(k.addr ^ (k.size * 0x9e3779b97f4a7c15ull) ^ (k.stride * 0xbf58476d1ce4e5b9ull));
+                                }
+                            };
+                            struct AlignedVbEntry {
+                                gfx::Buffer buf;
+                                uint64_t dst_size = 0;
+                                uint64_t head_sig = 0;
+                                uint64_t tail_sig = 0;
+                            };
+                            static std::unordered_map<AlignedVbKey, AlignedVbEntry, AlignedVbHash> s_aligned_vb_cache;
+                            static uint64_t s_aligned_vb_bytes = 0;
+                            uint64_t hsig = 0, tsig = 0;
+                            std::memcpy(&hsig, host, std::min<size_t>(8, static_cast<size_t>(vsize[binding])));
+                            if (vsize[binding] >= 8) {
+                                std::memcpy(&tsig, host + vsize[binding] - 8, 8);
+                            }
+                            auto copy_repacked = [&](void* dst_ptr) {
+                                if (!need_stride_align) {
+                                    std::memcpy(dst_ptr, host, static_cast<size_t>(vsize[binding]));
+                                } else {
+                                    uint8_t* d = static_cast<uint8_t*>(dst_ptr);
+                                    for (uint64_t vi = 0; vi < num_verts; ++vi) {
+                                        std::memcpy(d + vi * dst_stride, host + vi * want_stride, static_cast<size_t>(want_stride));
+                                    }
+                                }
+                            };
+                            const AlignedVbKey akey{vb.addr, static_cast<uint64_t>(vsize[binding]), static_cast<uint64_t>(dst_stride)};
+                            auto it = s_aligned_vb_cache.find(akey);
+                            if (it != s_aligned_vb_cache.end() && it->second.head_sig == hsig && it->second.tail_sig == tsig) {
+                                vbuf[binding] = it->second.buf.buffer;
+                                voff[binding] = 0;
+                                vsize[binding] = it->second.dst_size;
+                                vstride[binding] = dst_stride;
+                                br.snapped = true;
+                            } else if (s_aligned_vb_bytes + dst_size <= (64ull << 20)) {
+                                gfx::Buffer nb;
+                                if (device().create_buffer(dst_size, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, gfx::MemoryUse::Upload, &nb, "unaligned_vb_cache") == VK_SUCCESS) {
+                                    copy_repacked(nb.mapped);
+                                    if (it != s_aligned_vb_cache.end()) {
+                                        s_aligned_vb_bytes -= it->second.dst_size;
+                                        device().destroy_buffer(it->second.buf);
+                                        it->second = {nb, static_cast<uint64_t>(dst_size), hsig, tsig};
+                                    } else {
+                                        s_aligned_vb_cache.emplace(akey, AlignedVbEntry{nb, static_cast<uint64_t>(dst_size), hsig, tsig});
+                                    }
+                                    s_aligned_vb_bytes += static_cast<uint64_t>(dst_size);
+                                    vbuf[binding] = nb.buffer;
+                                    voff[binding] = 0;
+                                    vsize[binding] = dst_size;
+                                    vstride[binding] = dst_stride;
+                                    br.snapped = true;
+                                    NXLOG_I(kTag, "unaligned_vb: cached VB 0x%llx (%llu B, stride %llu->%llu) -> 16B aligned GPU buf (total=%zu, %.1f MiB)",
+                                            static_cast<unsigned long long>(vb.addr), static_cast<unsigned long long>(vsize[binding]),
+                                            static_cast<unsigned long long>(want_stride), static_cast<unsigned long long>(dst_stride),
+                                            s_aligned_vb_cache.size(), static_cast<double>(s_aligned_vb_bytes) / (1024.0 * 1024.0));
+                                }
+                            } else {
+                                UploadAlloc u = F->upload(dst_size, 16);
+                                if (u) {
+                                    copy_repacked(u.ptr);
+                                    vbuf[binding] = u.buffer;
+                                    voff[binding] = u.offset;
+                                    vsize[binding] = dst_size;
+                                    vstride[binding] = dst_stride;
+                                    br.snapped = true;
+                                }
+                            }
+                        }
+                    }
+                }
                 if (br.snapped || !vb.addr) g_vb_safe_mask |= 1u << binding;
                 else g_vb_safe_mask &= ~(1u << binding);
                 if (!cur.valid || cur.buf != vbuf[binding] || cur.off != voff[binding] || cur.size != vsize[binding] || cur.stride != vstride[binding]) {

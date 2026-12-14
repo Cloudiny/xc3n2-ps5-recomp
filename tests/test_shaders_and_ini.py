@@ -221,3 +221,53 @@ def test_save_commit_uses_lexically_relative_not_stdfs_relative() -> None:
     assert "lexically_relative(s.work)" in fs_vol
     assert "stdfs::relative(" not in save_bak
     assert "lexically_relative(save_root)" in save_bak
+
+
+def test_xc3_extract_shaders_scans_cmp_zlib_blshaderarchive(tmp_path: Path) -> None:
+    """XC3 .wipac/.wiefxa VFX packs wrap BlShaderArchive NVN2 shaders in cmp\\x00zlib blocks."""
+    import hashlib
+    import zlib
+    from scripts import xc3_extract_shaders
+
+    (tmp_path / "code").mkdir()
+    (tmp_path / "ctrl").mkdir()
+
+    code = b"\x81\x04\x0c\x00" + b"\x11\x22\x33\x44" * 31
+    ctrl = bytearray(0xE0)
+    struct.pack_into("<II", ctrl, 0x00, xc3_extract_shaders.CTRL_MAGIC, 201)
+    struct.pack_into("<I", ctrl, 0x30, 0xE0)
+    struct.pack_into("<I", ctrl, 0x44, len(code))
+    struct.pack_into("<H", ctrl, 0x56, 0)  # vertex
+
+    inner = b"ARC\x00\x00\x01\x01\x00" + bytes(ctrl) + code
+    comp = zlib.compress(inner)
+    blob = b"ARC\x00" + b"\x00" * 12 + b"cmp\x00zlib" + struct.pack("<II", len(comp), len(inner)) + comp
+
+    rows: list[tuple[str, str, int, int, str, str]] = []
+    xc3_extract_shaders._scan_cmp_zlib(blob, str(tmp_path), rows, "bf3_dlc04.ard:effect/fld/ma40a.wipac")
+
+    want_hash = hashlib.sha1(code).hexdigest()[:16]
+    assert len(rows) == 1
+    assert rows[0][0] == want_hash
+    assert rows[0][1] == "vs"
+    assert (tmp_path / "code" / f"{want_hash}.bin").read_bytes() == code
+
+
+def test_xc3_extract_shaders_find_archives_handles_program_1_root(tmp_path: Path) -> None:
+    from scripts import xc3_extract_shaders
+
+    prog1 = tmp_path / "program" / "1"
+    (prog1 / "romfs").mkdir(parents=True)
+    dlc_romfs = tmp_path / "dlc" / "010074F013263009" / "romfs"
+    dlc_romfs.mkdir(parents=True)
+    (dlc_romfs / "bf3.arh").write_bytes(b"")
+    (dlc_romfs / "bf3.ard").write_bytes(b"")
+
+    found = xc3_extract_shaders.find_archives(prog1)
+    assert found == [(str(dlc_romfs / "bf3.arh"), str(dlc_romfs / "bf3.ard"))]
+
+
+def test_cli_shader_cache_markers_bumped_for_dlc_cmp_zlib() -> None:
+    cli_py = (Path(__file__).resolve().parent.parent / "builder" / "cli.py").read_text(encoding="utf-8")
+    assert '".pack_v7"' in cli_py
+    assert '".corpus_v4"' in cli_py
