@@ -59,7 +59,9 @@ SKIP_RUNTIME_SRC = {
 
 
 def stage_headers(work_dir: Path) -> tuple[Path, Path, Path]:
-    stage_inc = PROJECT_ROOT / "third_party" / "vulkan-headers"
+    stage_inc = PROJECT_ROOT / "third_party" / "vulkan-headers" / "include"
+    if not (stage_inc / "vulkan" / "vulkan.h").is_file():
+        stage_inc = PROJECT_ROOT / "third_party" / "vulkan-headers"
     if not (stage_inc / "vulkan" / "vulkan.h").is_file():
         stage_inc = work_dir / "ps5_stage_inc"
         stage_inc.mkdir(parents=True, exist_ok=True)

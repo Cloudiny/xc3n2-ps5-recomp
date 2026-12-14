@@ -533,19 +533,30 @@ def _run_xc3n2_switch2_pipeline(
     include_shaders: bool,
     resolved_shaders_dir: Path,
     build_ffpkg_out: Path | None,
+    eboot_only: bool = False,
     log_cb,
 ) -> Path:
     def _log(msg: str) -> None:
         if log_cb is not None:
             log_cb(msg)
 
-    exefs_dir = (
-        (effective_game_dir / "program" / "1" / "exefs")
-        if (effective_game_dir / "program" / "1" / "exefs").is_dir()
-        else (effective_game_dir / "exefs")
+    lifted_ps5_dir = sub_cwd / "lifted_ps5"
+    have_cached_lifted = all(
+        (lifted_ps5_dir / f"libxc3n2_{mod_name}.a").is_file() for mod_name, _, _, _ in _XC3N2_MODULES
     )
-    if not (exefs_dir / "main").is_file():
-        raise FileNotFoundError(f"Missing Switch 2 ExeFS 'main' under {exefs_dir}")
+    exefs_dir = None
+    for cand in (
+        effective_game_dir / "program" / "1" / "exefs",
+        effective_game_dir / "game" / "program" / "1" / "exefs",
+        effective_game_dir / "game" / "exefs",
+        effective_game_dir / "exefs",
+        effective_game_dir,
+    ):
+        if (cand / "main").is_file():
+            exefs_dir = cand
+            break
+    if exefs_dir is None and not (eboot_only and have_cached_lifted):
+        raise FileNotFoundError(f"Missing Switch 2 ExeFS 'main' under {effective_game_dir}")
 
     # 1. Lift all 7 AArch64 NSO modules via bundled pure-Python third_party/nxrecomp (clear PYTHONSAFEPATH)
     lift_dir = sub_cwd / "lift"
@@ -560,82 +571,85 @@ def _run_xc3n2_switch2_pipeline(
     lift_env["PYTHONPATH"] = os.pathsep.join(py_paths)
 
     worker_jobs = str(jobs or max(1, (os.cpu_count() or 4) - 2))
-    lifted_ps5_dir = sub_cwd / "lifted_ps5"
-    for mod_name, base_va, mod_idx, shards in _XC3N2_MODULES:
-        mod_out = lift_dir / mod_name
-        sites_file = PROJECT_ROOT / "xc3" / "sites" / f"sites-{mod_name}.txt"
-        expected_sites_sig = (
-            hashlib.sha256(sites_file.read_bytes()).hexdigest()
-            if sites_file.is_file()
-            else "none"
-        )
-        sig_file = mod_out / ".sites.sha256"
-        cached_sig = sig_file.read_text(encoding="utf-8").strip() if sig_file.is_file() else ""
-        if list(mod_out.glob("module_*.cpp")) and cached_sig == expected_sites_sig:
-            _log(f"[lift] {mod_name}: cached in {mod_out}")
-            continue
-        if mod_out.exists():
-            shutil.rmtree(mod_out)
-        # Invalidate stale lifted PS5 archive/objs for this module if sites changed
-        stale_arch = lifted_ps5_dir / f"libxc3n2_{mod_name}.a"
-        if stale_arch.is_file():
-            stale_arch.unlink()
-        stale_obj_dir = lifted_ps5_dir / "obj" / mod_name
-        if stale_obj_dir.is_dir():
-            shutil.rmtree(stale_obj_dir)
-        mod_out.mkdir(parents=True, exist_ok=True)
-        lift_cmd = [
-            sys.executable,
-            "-m",
-            "nxrecomp",
-            "lift",
-            str(exefs_dir / mod_name),
-            str(mod_out),
-            "--game",
-            "xc3ns2",
-            "--base",
-            hex(base_va),
-            "--name",
-            mod_name,
-            "--index",
-            str(mod_idx),
-            "--shards",
-            str(shards),
-            "--jobs",
-            worker_jobs,
-        ]
-        if sites_file.is_file():
-            lift_cmd.extend(["--sites", str(sites_file)])
-            _log(f"[lift] Lifting {mod_name} @ {hex(base_va)} ({shards} shards, sites={sites_file.name})...")
-        else:
-            _log(f"[lift] Lifting {mod_name} @ {hex(base_va)} ({shards} shards)...")
+    if eboot_only and have_cached_lifted:
+        _log(f"[update] Reusing 7 cached PS5 lifted archives in {lifted_ps5_dir}")
+    else:
+        assert exefs_dir is not None
+        for mod_name, base_va, mod_idx, shards in _XC3N2_MODULES:
+            mod_out = lift_dir / mod_name
+            sites_file = PROJECT_ROOT / "xc3" / "sites" / f"sites-{mod_name}.txt"
+            expected_sites_sig = (
+                hashlib.sha256(sites_file.read_bytes()).hexdigest()
+                if sites_file.is_file()
+                else "none"
+            )
+            sig_file = mod_out / ".sites.sha256"
+            cached_sig = sig_file.read_text(encoding="utf-8").strip() if sig_file.is_file() else ""
+            if list(mod_out.glob("module_*.cpp")) and cached_sig == expected_sites_sig:
+                _log(f"[lift] {mod_name}: cached in {mod_out}")
+                continue
+            if mod_out.exists():
+                shutil.rmtree(mod_out)
+            # Invalidate stale lifted PS5 archive/objs for this module if sites changed
+            stale_arch = lifted_ps5_dir / f"libxc3n2_{mod_name}.a"
+            if stale_arch.is_file():
+                stale_arch.unlink()
+            stale_obj_dir = lifted_ps5_dir / "obj" / mod_name
+            if stale_obj_dir.is_dir():
+                shutil.rmtree(stale_obj_dir)
+            mod_out.mkdir(parents=True, exist_ok=True)
+            lift_cmd = [
+                sys.executable,
+                "-m",
+                "nxrecomp",
+                "lift",
+                str(exefs_dir / mod_name),
+                str(mod_out),
+                "--game",
+                "xc3ns2",
+                "--base",
+                hex(base_va),
+                "--name",
+                mod_name,
+                "--index",
+                str(mod_idx),
+                "--shards",
+                str(shards),
+                "--jobs",
+                worker_jobs,
+            ]
+            if sites_file.is_file():
+                lift_cmd.extend(["--sites", str(sites_file)])
+                _log(f"[lift] Lifting {mod_name} @ {hex(base_va)} ({shards} shards, sites={sites_file.name})...")
+            else:
+                _log(f"[lift] Lifting {mod_name} @ {hex(base_va)} ({shards} shards)...")
+            _run_logged(
+                lift_cmd,
+                cwd=sub_cwd,
+                env=lift_env,
+                log_cb=log_cb,
+            )
+            sig_file.write_text(expected_sites_sig + "\n", encoding="utf-8")
+
+        # 2. Cross-compile lifted C++20 shards -> PS5 static archives
+        _log(f"[lifted] Cross-compiling 7 PS5 lifted archives -> {lifted_ps5_dir}...")
         _run_logged(
-            lift_cmd,
+            [
+                sys.executable,
+                str(PROJECT_ROOT / "scripts" / "build_xc3n2_lifted_ps5.py"),
+                "--lift-dir",
+                str(lift_dir),
+                "--out-dir",
+                str(lifted_ps5_dir),
+                "--sdk-dir",
+                str(sdk_dir),
+                "--jobs",
+                worker_jobs,
+            ],
             cwd=sub_cwd,
-            env=lift_env,
+            env=env,
             log_cb=log_cb,
         )
-        sig_file.write_text(expected_sites_sig + "\n", encoding="utf-8")
-
-    # 2. Cross-compile lifted C++20 shards -> PS5 static archives
-    _log(f"[lifted] Cross-compiling 7 PS5 lifted archives -> {lifted_ps5_dir}...")
-    _run_logged(
-        [
-            sys.executable,
-            str(PROJECT_ROOT / "scripts" / "build_xc3n2_lifted_ps5.py"),
-            "--lift-dir",
-            str(lift_dir),
-            "--out-dir",
-            str(lifted_ps5_dir),
-            "--sdk-dir",
-            str(sdk_dir),
-            "--jobs",
-            worker_jobs,
-        ],
-        cwd=sub_cwd,
-        env=env,
-        log_cb=log_cb,
-    )
 
     # 3. Compile universal nxrt + native PS5 backends and link signed FSELF eboot.bin + param.json + xc3n2.ini
     _log(f"[link] Building signed PS5 FSELF -> {title_dir / 'eboot.bin'}...")
@@ -667,11 +681,15 @@ def _run_xc3n2_switch2_pipeline(
     )
     _log(f"[ini] Wrote {ini_path} (res={res}, hz={hz}, hud={fps_hud_pos if fps_hud else 'off'})")
 
+    if eboot_only:
+        _log("[update] eboot_only=True — skipping offline shader extraction, RomFS, and .ffpkg.")
+        return title_dir / "eboot.bin"
+
     # 3.5. Offline Switch 2 SPIR-V shader extraction + translation + NXSPACK1 preload pack
     if include_shaders:
         out_pack = title_dir / "shader_cache.preload.pack"
         out_tsv = title_dir / "shader_cache" / "results.tsv"
-        corpus_ver_marker = title_dir / "shader_cache" / ".pack_v6"
+        corpus_ver_marker = title_dir / "shader_cache" / ".pack_v7"
         if out_pack.is_file() and out_tsv.is_file() and corpus_ver_marker.is_file():
             _log(f"[shaders] Offline shader pack cached: {out_pack} ({out_pack.stat().st_size / (1024**2):.1f} MiB)")
         else:
@@ -686,7 +704,7 @@ def _run_xc3n2_switch2_pipeline(
                 )
             corpus_dir = sub_cwd / "shader_corpus"
             cache_dir = sub_cwd / "shader_cache"
-            if not (corpus_dir / ".corpus_v3").is_file():
+            if not (corpus_dir / ".corpus_v4").is_file():
                 if corpus_dir.exists():
                     shutil.rmtree(corpus_dir)
                 if cache_dir.exists():
@@ -708,7 +726,7 @@ def _run_xc3n2_switch2_pipeline(
                     env=lift_env,
                     log_cb=log_cb,
                 )
-                (corpus_dir / ".corpus_v3").write_text("v3\n", encoding="utf-8")
+                (corpus_dir / ".corpus_v4").write_text("v4\n", encoding="utf-8")
             if not (cache_dir / "results.tsv").is_file():
                 _log(f"[shaders] Translating Ampere shaders -> SPIR-V ({worker_jobs} jobs)...")
                 _run_logged(
@@ -749,7 +767,7 @@ def _run_xc3n2_switch2_pipeline(
             )
             out_tsv.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(cache_dir / "results.tsv", out_tsv)
-            corpus_ver_marker.write_text("v6\n", encoding="utf-8")
+            corpus_ver_marker.write_text("v7\n", encoding="utf-8")
 
     # 4. Generate 4K BC7 artwork (single-cover-only)
     generate_port_artwork(title_dir / "sce_sys", options=artwork_options)
@@ -791,6 +809,7 @@ def run_build_pipeline(
     artwork_options: ArtworkOptions | None = None,
     keys_path: Path | None = None,
     build_ffpkg_out: Path | None = None,
+    eboot_only: bool = False,
     log_cb=None,
 ) -> Path:
     """Build full PS5 FSELF, offline shader cache, INI config, 4K BC7 artwork, and PS prompts."""
@@ -833,7 +852,7 @@ def run_build_pipeline(
         env["PORT_WORK_ROOT"] = str(sub_cwd)
 
     effective_game_dir = game_dir
-    if game_dir.is_file() or not _has_exefs(game_dir):
+    if not eboot_only and (game_dir.is_file() or not _has_exefs(game_dir)):
         extract_work = (sub_cwd / "extracted-dumps") if using_custom_title else (title_dir.parent / "extracted-dumps")
         effective_game_dir = resolve_game_source(
             game_dir,
@@ -859,9 +878,10 @@ def run_build_pipeline(
             fps_hud=fps_hud,
             fps_hud_pos=fps_hud_pos,
             artwork_options=artwork_options,
-            include_shaders=include_shaders,
+            include_shaders=include_shaders and not eboot_only,
             resolved_shaders_dir=resolved_shaders_dir,
-            build_ffpkg_out=build_ffpkg_out,
+            build_ffpkg_out=None if eboot_only else build_ffpkg_out,
+            eboot_only=eboot_only,
             log_cb=log_cb,
         )
 
