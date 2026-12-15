@@ -10,6 +10,15 @@ Native **PlayStation 5 (`x86_64-sie-ps5`)** static recompilation port of **Xenob
 
 ---
 
+## Quick Start — Desktop Builder (Windows 10/11 & Linux)
+
+- **Windows 10 / 11:** Download and launch **[`PS5RecompHub` (`Cloudiny/ps5-recomp-windows`)](https://github.com/Cloudiny/ps5-recomp-windows/releases)** (one universal offline WSL2 + `ps5-kit-v1` hub for all Cloudiny PS5 ports), select **`PPSA89208` — Xenoblade Chronicles 3: Switch 2 Edition**, and click **Launch →**.
+- **Linux (`x86_64`):** Download **`PS5Xc3n2Builder-v0.1.0-linux-x64.AppImage`** from [Releases](https://github.com/Cloudiny/xc3n2-ps5-recomp/releases) (or launch it through [`PS5RecompHub`](https://github.com/Cloudiny/ps5-recomp-windows/releases)).
+
+> **ES:** En **Windows 10/11**, usa el hub universal **[`PS5RecompHub`](https://github.com/Cloudiny/ps5-recomp-windows/releases)**, elige **`PPSA89208`** y haz clic en **Launch →** (descarga y verifica por SHA-256 el `.AppImage` de este repositorio automáticamente). En **Linux**, ejecuta directamente el `.AppImage` de [Releases](https://github.com/Cloudiny/xc3n2-ps5-recomp/releases) o ábrelo desde el mismo hub.
+
+---
+
 ## Verified Hardware Status & Performance (Real PS5)
 
 | Metric | Verified Result |
@@ -192,17 +201,22 @@ build_ffpkg(
 '
 ```
 
-### 6. Build Desktop Builders (Linux AppImage / Windows WSL2)
+### 6. Desktop Builder (Linux `.AppImage` & Windows 10/11 via `PS5RecompHub`)
+
+This port ships **one lightweight Linux `.AppImage`** (`~8 MB`) that powers **both Linux and Windows 10/11** with 100% feature parity:
+
+- **Windows 10 / 11 (Recommended):** Use the universal offline hub **[`Cloudiny/ps5-recomp-windows`](https://github.com/Cloudiny/ps5-recomp-windows)** (`PS5RecompHub`). Install it once (bundled `PS5RecompHub-v2` WSL2 distro + `ps5-kit-v1` + embedded Python/PyQt6), select **`PPSA89208` — Xenoblade Chronicles 3: Switch 2 Edition**, and click **Launch →**. It automatically downloads and SHA-256-verifies this repository's `.AppImage` and opens the native PS5 Builder GUI.
+- **Linux (`x86_64`):** Download `PS5Xc3n2Builder-v0.1.0-linux-x64.AppImage` directly from [Releases](https://github.com/Cloudiny/xc3n2-ps5-recomp/releases) (or launch it from `PS5RecompHub` for Linux).
+- **ES:** En **Windows 10/11** ya no se distribuye un ZIP pesado por juego: usa el hub universal **[`Cloudiny/ps5-recomp-windows`](https://github.com/Cloudiny/ps5-recomp-windows)** (`PS5RecompHub`), selecciona **`PPSA89208`** y presiona **Launch →** (descarga y verifica automáticamente el `.AppImage` de este repo). En **Linux**, ejecuta el `.AppImage` directamente o desde el mismo hub.
+
+To build the `.AppImage` from source:
 ```bash
 # Clean-room Python environment (includes capstone for bundled nxrecomp lifter)
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 
-# Linux AppImage (game-free, includes PEP 784 zstd shim + capstone + UFS2Tool + spirv_harness)
+# Linux AppImage (game-free; runs natively on Linux and on Windows 10/11 via PS5RecompHub)
 .venv/bin/python3 scripts/make_appimage.py
-
-# Windows Builder Package (cross-packaged on Linux or Windows)
-.venv/bin/python3 scripts/make_windows_builder.py
 ```
 
 ### 7. Recommended PS5 `xc3n2.ini` (Default in `.ffpkg`)
@@ -243,7 +257,7 @@ skip_fs_file = /app0/skip_fs.txt
 
 ## Desktop Builder Features: Save Game Manager & Bug Reporting / Gestor de Partidas y Reporte de Errores
 
-Both the **Linux AppImage** and **Windows x64 (WSL2)** Desktop Builders include two built-in tools in the **Deploy to PS5** tab (no extra software or tokens required):
+The **Desktop Builder** (native on **Linux** via `.AppImage`, and on **Windows 10/11** via **[`PS5RecompHub`](https://github.com/Cloudiny/ps5-recomp-windows)**) includes two built-in tools in the **Deploy to PS5** tab (no extra software or tokens required):
 
 1. **Save Game Manager (Import / Export · Per-User PS5 Isolation):**
    - Saves are automatically isolated per PS5 user profile under `/data/xc3n2-ps5/saves/user_<uid>/` (so multiple PS5 users never overwrite each other's progress).
