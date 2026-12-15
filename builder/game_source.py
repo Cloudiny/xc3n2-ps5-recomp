@@ -1,14 +1,12 @@
-# ps5-switch-recomp-template — Unified game dump resolver (folder, .nup, .nx, .xci, .nsp, .zip, .tar*, .7z).
+# ps5-switch-recomp-template — Unified decrypted game dump resolver (folder, .nup, .nx, .zip, .tar*, .7z).
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Resolve an extracted dump folder or container/archive file with zero required external scripts."""
+"""Resolve a decrypted extracted dump folder or unencrypted container/archive with zero external scripts."""
 
 from __future__ import annotations
 
 import json
-import os
 import shutil
 import subprocess
-import sys
 import tarfile
 import zipfile
 from collections.abc import Callable
@@ -29,9 +27,8 @@ ARCHIVE_SUFFIXES: tuple[str, ...] = (
     ".tar.bz2",
     ".tbz2",
 )
-SUPPORTED_FILE_SUFFIXES: tuple[str, ...] = (
-    NUP_SUFFIXES + ENCRYPTED_SWITCH_SUFFIXES + ARCHIVE_SUFFIXES
-)
+SUPPORTED_FILE_SUFFIXES: tuple[str, ...] = NUP_SUFFIXES + ARCHIVE_SUFFIXES
+EXTRACT_SCHEMA_VERSION = 2
 
 EXEFS_REQUIRED: tuple[str, ...] = ("main", "sdk", "rtld", "main.npdm")
 
@@ -61,13 +58,16 @@ def _update_sort_key(path: Path) -> tuple[int, str]:
 
 
 def locate_extracted_dump(root: Path, max_depth: int = 3) -> Path | None:
-    """Find a directory containing ``exefs/{main,sdk,rtld,main.npdm}`` under *root*.
+    """Find a directory containing ``exefs/{main,sdk,rtld,main.npdm}`` or Switch 2 ``program/1/exefs/`` under *root*.
 
-    Prefers the highest-version ``updates/<ver>/exefs`` over ``base/exefs`` so
-    `.ffpkg` staging always matches the updated ExeFS compiled into ``eboot.bin``.
+    Preserves the parent root for Switch 2 Upgrade layouts (``program/1/exefs/`` + ``dlc/``)
+    so shader extraction, ``.ffpkg`` staging, and FTP deploy all see ``dlc/`` alongside ``program/1/``.
+    Prefers the highest-version ``updates/<ver>/exefs`` over ``base/exefs``.
     """
     if not root.is_dir():
         return None
+    if _is_exefs_dir(root / "program" / "1" / "exefs"):
+        return root
     updates_dir = root / "updates"
     if updates_dir.is_dir():
         for upd in sorted((p for p in updates_dir.iterdir() if p.is_dir()), key=_update_sort_key, reverse=True):
@@ -86,6 +86,8 @@ def locate_extracted_dump(root: Path, max_depth: int = 3) -> Path | None:
             continue
         children.sort(key=lambda p: (0 if p.name.lower() == "updates" else 1, p.name))
         for child in children:
+            if _is_exefs_dir(child / "program" / "1" / "exefs"):
+                return child
             if child.name.lower() == "updates":
                 for upd in sorted((p for p in child.iterdir() if p.is_dir()), key=_update_sort_key, reverse=True):
                     if _is_exefs_dir(upd / "exefs"):
@@ -134,19 +136,11 @@ def _extract_7z(archive: Path, dest: Path) -> None:
 def _stamp_for(source: Path) -> dict[str, object]:
     st = source.stat()
     return {
+        "schema": EXTRACT_SCHEMA_VERSION,
         "source": str(source.resolve()),
         "size": st.st_size,
         "mtime_ns": st.st_mtime_ns,
     }
-
-
-def _default_keys_path(explicit: Path | None) -> Path | None:
-    if explicit is not None and explicit.is_file():
-        return explicit
-    candidate = Path.home() / ".switch" / "prod.keys"
-    if candidate.is_file():
-        return candidate
-    return None
 
 
 def resolve_game_source(
@@ -157,15 +151,15 @@ def resolve_game_source(
     keys_path: Path | None = None,
     log_cb: Callable[[str], None] | None = None,
 ) -> Path:
-    """Resolve a user-supplied folder OR file into an extracted game directory with ``exefs/``.
+    """Resolve a user-supplied decrypted folder OR unencrypted archive into an extracted game directory.
 
-    Supported inputs:
-    - Directory containing ``exefs/`` + ``romfs/`` (directly or nested up to 3 levels), or a
-      directory containing a single supported container file (``.nup``/``.nx``/``.xci``/``.nsp``).
-    - Single ``.nup`` / ``.nx`` Switch 2 container (extracted via upstream ``tools/extract_nup.py``).
-    - Single ``.xci`` / ``.nsp`` Switch container (extracted via upstream ``tools/extract.py`` + ``prod.keys``).
+    Supported inputs (decrypted-only — encrypted ``.xci``/``.nsp`` and ``prod.keys`` are rejected):
+    - Directory containing ``program/1/exefs/`` + ``dlc/`` or ``exefs/`` + ``romfs/`` (directly or nested up to 3 levels),
+      or a directory containing a single decrypted ``.nup``/``.nx`` container file.
+    - Single unencrypted ``.nup`` / ``.nx`` Switch 2 container (extracted via pure-Python ``builder.nup_unpack``).
     - Compressed archive (``.zip``, ``.7z``, ``.tar``, ``.tar.gz``, ``.tgz``, ``.tar.xz``, ``.tar.bz2``).
     """
+    del upstream_root, keys_path  # Decrypted-only: no encrypted container decryption.
 
     def _log(msg: str) -> None:
         if log_cb is not None:
@@ -179,12 +173,12 @@ def resolve_game_source(
         found = locate_extracted_dump(src)
         if found is not None:
             return found
-        # Fallback: folder containing a single container file (e.g. a folder with game.nup)
+        # Fallback: folder containing a single decrypted .nup/.nx container file
         containers = sorted(
-            p for p in src.iterdir() if p.is_file() and _normalized_suffix(p) in (NUP_SUFFIXES + ENCRYPTED_SWITCH_SUFFIXES)
+            p for p in src.iterdir() if p.is_file() and _normalized_suffix(p) in NUP_SUFFIXES
         )
         if len(containers) == 1:
-            _log(f"Found container inside folder: {containers[0].name}")
+            _log(f"Found decrypted container inside folder: {containers[0].name}")
             src = containers[0]
         else:
             # Allow directories that already contain a loose RomFS or partial layout when callers
@@ -192,8 +186,15 @@ def resolve_game_source(
             if (src / "romfs").is_dir() or (src / "romfs.bin").is_file():
                 return src
             raise ValueError(
-                f"No valid exefs/ (main, sdk, rtld, main.npdm) or supported game container found in: {src}"
+                f"No valid exefs/ (main, sdk, rtld, main.npdm) or supported decrypted container found in: {src}"
             )
+
+    suffix = _normalized_suffix(src)
+    if suffix in ENCRYPTED_SWITCH_SUFFIXES:
+        raise ValueError(
+            f"Encrypted '{src.name}' ({suffix}) files and prod.keys are not supported. "
+            "Provide a decrypted extracted dump folder (program/1/exefs/ + dlc/) or an unencrypted .nup/.nx/archive."
+        )
 
     if not is_supported_game_file(src):
         raise ValueError(
@@ -201,7 +202,6 @@ def resolve_game_source(
             + ", ".join(SUPPORTED_FILE_SUFFIXES)
         )
 
-    suffix = _normalized_suffix(src)
     safe_stem = "".join(c if (c.isalnum() or c in "-_.") else "_" for c in src.stem)[:64] or "dump"
     extract_root = work_dir / f"extracted-{safe_stem}"
     stamp_path = extract_root / ".extract_stamp.json"
@@ -223,53 +223,8 @@ def resolve_game_source(
     extract_root.mkdir(parents=True, exist_ok=True)
 
     if suffix in NUP_SUFFIXES:
-        _log(f"Extracting Switch 2 container ({src.name}) -> {extract_root} ...")
-        unpack_container(src, extract_root, select="latest", pack=False, verify=True)
-    elif suffix in ENCRYPTED_SWITCH_SUFFIXES:
-        resolved_keys = _default_keys_path(keys_path)
-        if resolved_keys is None:
-            raise RuntimeError(
-                "Encrypted .xci/.nsp extraction requires a user-supplied prod.keys file "
-                "(pass --keys or place it at ~/.switch/prod.keys)."
-            )
-        ext_py = (upstream_root / "tools" / "extract.py") if upstream_root is not None else None
-        if ext_py is not None and ext_py.is_file():
-            _log(f"Extracting Switch container ({src.name}) with user keys -> {extract_root} ...")
-            env = os.environ.copy()
-            env.pop("PYTHONSAFEPATH", None)
-            tools_dir = str(ext_py.parent.resolve())
-            existing = [p for p in env.get("PYTHONPATH", "").split(os.pathsep) if p]
-            if tools_dir not in existing:
-                existing.insert(0, tools_dir)
-            env["PYTHONPATH"] = os.pathsep.join(existing)
-            subprocess.run(
-                [
-                    sys.executable,
-                    "-B",
-                    str(ext_py),
-                    "--base",
-                    str(src),
-                    "--keys",
-                    str(resolved_keys),
-                    "--work",
-                    str(extract_root),
-                ],
-                env=env,
-                check=True,
-            )
-        else:
-            hactool = shutil.which("hactool") or shutil.which("hactoolnet")
-            if not hactool:
-                raise RuntimeError(
-                    "Encrypted .xci/.nsp extraction requires hactool/hactoolnet on PATH or tools/extract.py in upstream repo."
-                )
-            _log(f"Extracting {src.name} with {Path(hactool).name} -> {extract_root} ...")
-            cmd = (
-                [hactool, "-t", suffix.lstrip("."), "-k", str(resolved_keys), "--exefsdir", str(extract_root / "exefs"), "--romfsdir", str(extract_root / "romfs"), str(src)]
-                if Path(hactool).name == "hactool"
-                else [hactool, "-k", str(resolved_keys), "--exefsout", str(extract_root / "exefs"), "--romfsout", str(extract_root / "romfs"), str(src)]
-            )
-            subprocess.run(cmd, check=True)
+        _log(f"Extracting decrypted Switch 2 container ({src.name}) -> {extract_root} ...")
+        unpack_container(src, extract_root, select="latest", pack=False, dlc=True, verify=True, log_cb=_log)
     elif suffix == ".zip":
         _log(f"Unpacking ZIP archive ({src.name}) -> {extract_root} ...")
         _safe_extract_zip(src, extract_root)
@@ -282,18 +237,16 @@ def resolve_game_source(
 
     extracted = locate_extracted_dump(extract_root)
     if extracted is None:
-        # Check if archive wrapped a single .nup/.nx/.xci/.nsp file
+        # Check if archive wrapped a single decrypted .nup/.nx file
         nested = sorted(
             p
             for p in extract_root.rglob("*")
-            if p.is_file() and _normalized_suffix(p) in (NUP_SUFFIXES + ENCRYPTED_SWITCH_SUFFIXES)
+            if p.is_file() and _normalized_suffix(p) in NUP_SUFFIXES
         )
         if len(nested) == 1:
             return resolve_game_source(
                 nested[0],
                 work_dir=work_dir,
-                upstream_root=upstream_root,
-                keys_path=keys_path,
                 log_cb=log_cb,
             )
         raise RuntimeError(

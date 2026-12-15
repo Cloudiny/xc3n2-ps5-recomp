@@ -364,13 +364,23 @@ def aoc_packs(container):
     program = next((p for p in container.packages if p.kind in (0, 1) and p.title_id), None)
     if program is None:
         return []
-    first = (program.title_id & ~0xFFF) + AOC_BASE
+    prog_base = (program.title_id & 0x00FFFFFFFFFFF000) + AOC_BASE
     best = {}
     for pkg in container.packages:
-        idx = pkg.title_id - first
+        idx = (pkg.title_id & 0x00FFFFFFFFFFFFFF) - prog_base
         if pkg.kind == 2 and pkg.romfs_dir != NO_DIR and 0 <= idx < AOC_MAX:
             if idx not in best or pkg.version > best[idx].version:
                 best[idx] = pkg
+    return sorted(best.items())
+
+
+def dlc_packs(container):
+    """Return sorted ``(title_id, pkg)`` pairs for all kind=2 addon packages with RomFS."""
+    best = {}
+    for pkg in container.packages:
+        if pkg.kind == 2 and pkg.romfs_dir != NO_DIR and pkg.title_id:
+            if pkg.title_id not in best or pkg.version > best[pkg.title_id].version:
+                best[pkg.title_id] = pkg
     return sorted(best.items())
 
 
@@ -433,20 +443,43 @@ def unpack_container(
     select: str = "latest",
     pack: bool = False,
     aoc: bool = False,
+    dlc: bool = False,
     verify: bool = True,
+    log_cb=None,
 ) -> Path:
-    """Self-contained extraction of a `.nup` or `.nx` container into `out_dir/{exefs,romfs}`."""
+    """Self-contained extraction of a decrypted `.nup` or `.nx` container.
+
+    When ``dlc=True`` and the container includes ``kind == 2`` AddOnContent/DLC
+    packages (e.g. Switch 2 Upgrade Editions whose main archives live under
+    ``dlc/<TITLE_ID>/romfs/``), extracts the Switch 2 Upgrade layout:
+    ``program/1/{exefs,romfs}`` + ``dlc/<TITLE_ID>/romfs/``.
+    """
     container = open_container(archive)
     try:
         zstd = Zstd()
         plan = install_plan(container, select=select)
+        addons = dlc_packs(container) if dlc else []
+        use_s2_layout = bool(addons)
+        prog_root = (out_dir / "program" / "1") if use_s2_layout else out_dir
         for which in ("exefs", "romfs"):
             pkgs = [plan["exefs"]] if which == "exefs" else plan["romfs"]
             entries = merged_entries(container, pkgs, which)
+            target_dir = prog_root / which
             if which == "romfs" and pack:
-                pack_romfs(container, zstd, entries, out_dir / "romfs", verify)
+                pack_romfs(container, zstd, entries, target_dir, verify)
             else:
-                extract_tree(container, zstd, None, which, out_dir / which, verify, entries)
+                target_dir.mkdir(parents=True, exist_ok=True)
+                if entries:
+                    extract_tree(container, zstd, None, which, target_dir, verify, entries)
+        if use_s2_layout:
+            for tid, pkg in addons:
+                tid_hex = f"{tid:016X}"
+                entries = merged_entries(container, [pkg], "romfs")
+                if log_cb is not None:
+                    log_cb(f"[nup] Extracting DLC/Addon {tid_hex} ({len(entries)} files)...")
+                dlc_romfs = out_dir / "dlc" / tid_hex / "romfs"
+                dlc_romfs.mkdir(parents=True, exist_ok=True)
+                extract_tree(container, zstd, None, "romfs", dlc_romfs, verify, entries)
         if aoc:
             write_aoc(container, zstd, out_dir / "aoc", verify)
         return out_dir

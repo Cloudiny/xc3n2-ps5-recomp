@@ -302,6 +302,9 @@ def audit_source(
     )
     exefs = dump_dir / "exefs"
     romfs = dump_dir / "romfs"
+    if not exefs.is_dir() and (dump_dir / "program" / "1" / "exefs").is_dir():
+        exefs = dump_dir / "program" / "1" / "exefs"
+        romfs = dump_dir / "program" / "1" / "romfs"
     if not exefs.is_dir():
         updates = dump_dir / "updates"
         if updates.is_dir():
