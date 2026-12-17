@@ -424,6 +424,10 @@ bool g_vb_bound_in_cb = false;        // vkCmdBindVertexBuffers2 was called in t
 // at Info ("trace ..." lines): programs, render targets, sampled textures, blend and depth state. For finding out what a frame does.
 bool g_xfb_active = false;
 bool g_pipe_xfb = false;             // the bound pipeline is a stream-out variant
+// This draw runs under stream-out with a stream-out variant: only the vertex (and geometry) stage runs, so its layout and its pipeline key
+// leave the fragment shader out (begin_draw, build_key). One vertex/geometry pair is then one pipeline under whatever fragment shader the
+// game left bound, and the prewarm's records of it match the next draw (nvn_prewarm.cpp drops the fragment shader of such records).
+bool g_draw_xfb = false;
 bool g_xfb_began = false;            // vkCmdBeginTransformFeedbackEXT is in effect in the open pass
 bool g_xfb_have_counter = false;     // a counter buffer holds the bytes written so far: the next begin continues after them
 gfx::Buffer g_xfb_counter;
@@ -4016,10 +4020,19 @@ bool build_key(GraphicsKey& key, VkPrimitiveTopology topo) {
         key.color_format[i] = P.color_fmt[i];
         key.blend_enable[i] = (S.color.blend_enable_mask >> i) & 1;
         const BlendInfo& b = S.blend[i];
-        key.blend_src_rgb[i] = b.src_rgb ? vk_blend_factor(b.src_rgb) : VK_BLEND_FACTOR_ONE;
-        key.blend_dst_rgb[i] = b.dst_rgb ? vk_blend_factor(b.dst_rgb) : VK_BLEND_FACTOR_ZERO;
-        key.blend_src_a[i] = b.src_a ? vk_blend_factor(b.src_a) : VK_BLEND_FACTOR_ONE;
-        key.blend_dst_a[i] = b.dst_a ? vk_blend_factor(b.dst_a) : VK_BLEND_FACTOR_ZERO;
+        // Three-channel targets (RGBX*, R11G11B10F, RGB565) have no destination alpha: NVN/OpenGL defines DST_ALPHA = 1.0
+        // and ONE_MINUS_DST_ALPHA = 0.0, whereas Vulkan's 4-channel backing format (RGBA*) would read the unused 4th channel.
+        const bool no_dst_alpha = (i < S.ncolor && S.color_tex[i] && S.color_tex[i]->fmt && S.color_tex[i]->fmt->channels == 3);
+        auto map_blend = [&](VkBlendFactor f) -> VkBlendFactor {
+            if (!no_dst_alpha) return f;
+            if (f == VK_BLEND_FACTOR_DST_ALPHA) return VK_BLEND_FACTOR_ONE;
+            if (f == VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA) return VK_BLEND_FACTOR_ZERO;
+            return f;
+        };
+        key.blend_src_rgb[i] = map_blend(b.src_rgb ? vk_blend_factor(b.src_rgb) : VK_BLEND_FACTOR_ONE);
+        key.blend_dst_rgb[i] = map_blend(b.dst_rgb ? vk_blend_factor(b.dst_rgb) : VK_BLEND_FACTOR_ZERO);
+        key.blend_src_a[i] = map_blend(b.src_a ? vk_blend_factor(b.src_a) : VK_BLEND_FACTOR_ONE);
+        key.blend_dst_a[i] = map_blend(b.dst_a ? vk_blend_factor(b.dst_a) : VK_BLEND_FACTOR_ZERO);
         key.blend_op_rgb[i] = b.eq_rgb ? vk_blend_op(b.eq_rgb) : VK_BLEND_OP_ADD;
         key.blend_op_a[i] = b.eq_a ? vk_blend_op(b.eq_a) : VK_BLEND_OP_ADD;
         key.write_mask[i] = S.chmask.mask[i] & 0xf;
@@ -4033,8 +4046,7 @@ bool build_key(GraphicsKey& key, VkPrimitiveTopology topo) {
             key.dual_src = 1;
     }
     key.sdr_tone_map = extras::hdr_shown_as_sdr() && S.stage[kFragment] && extras::hdr_tonemap_patched(S.stage[kFragment]->hash) ? 1 : 0;
-    const ShaderInfo* xfb_stage = S.stage[kGeometry] ? S.stage[kGeometry] : S.stage[kVertex];
-    key.xfb = g_xfb_active && device().features().transform_feedback && xfb_stage && xfb_stride(xfb_stage, static_cast<uint32_t>(topo)) ? 1 : 0;
+    key.xfb = g_draw_xfb ? 1 : 0;     // begin_draw decided it (the layout leaves the fragment shader out with it)
     key.depth_format = P.depth_fmt;
     key.stencil_format = P.has_stencil ? P.depth_fmt : VK_FORMAT_UNDEFINED;
     key.samples = P.samples;
@@ -4081,6 +4093,13 @@ bool build_key(GraphicsKey& key, VkPrimitiveTopology topo) {
               key.logic_op, key.write_mask[0], key.blend_enable[0]);
     if (S.color.alpha_test != 0 && S.color.alpha_test != NVN_ALPHA_FUNC_ALWAYS) log_once("alpha-test", "alpha test is enabled by the game: not implemented (needs a shader variant)");
     key.uint_samplers = g_draw_uint_samplers;
+    if (key.xfb) {
+        // Stream-out runs no fragment stage: the fragment shader and what only it decides are left out of the key. The bytes the
+        // render pass decides (attachment formats and count) stay as they are, so the key matches records made before this.
+        key.stage[1] = nullptr;
+        key.uint_samplers = 0;
+        key.sdr_tone_map = 0;
+    }
     return true;
 }
 
@@ -4949,11 +4968,21 @@ bool begin_draw(int mode, bool indexed, int index_type, VkPrimitiveTopology* top
     } else {
         g_gen_tcs = nullptr;
     }
+    {
+        // A stream-out draw with a stream-out variant runs no fragment stage: its layout and key leave the fragment shader out (g_draw_xfb).
+        const ShaderInfo* xfb_stage = S.stage[kGeometry] ? S.stage[kGeometry] : vs;
+        const bool xfb = g_xfb_active && device().features().transform_feedback &&
+                         xfb_stride(xfb_stage, S.stage[kGeometry] ? static_cast<uint32_t>(vk_topology(mode)) : 0xffu) != 0;
+        if (xfb != g_draw_xfb) {
+            g_draw_xfb = xfb;
+            g_dirty |= kPipe | kDesc;
+        }
+    }
     if (g_dirty & (kPipe | kDesc)) {
-        const ShaderInfo* stages[6] = {vs, S.stage[kFragment], S.stage[kGeometry], tcs_now(), S.stage[kTessEval], nullptr};
-        // 64-entry direct-mapped render-thread cache (layouts live until pipeline_shutdown): avoids mutex + std::map on shader switches
+        const ShaderInfo* stages[6] = {vs, g_draw_xfb ? nullptr : S.stage[kFragment], S.stage[kGeometry], tcs_now(), S.stage[kTessEval], nullptr};
+        // 1024-entry direct-mapped render-thread cache (layouts live until pipeline_shutdown): avoids mutex + std::map on shader switches
         struct PlSlot { const ShaderInfo* s[6] = {}; const ProgLayout* pl = nullptr; uint64_t gen = 0; };
-        constexpr size_t kPlSlots = 64;
+        constexpr size_t kPlSlots = 1024;
         static PlSlot pl_cache[kPlSlots];
         const uint64_t gen = prog_layout_gen();
         uint64_t h = reinterpret_cast<uintptr_t>(stages[0]) ^ (reinterpret_cast<uintptr_t>(stages[1]) * 0x9e3779b97f4a7c15ull) ^
@@ -5348,7 +5377,7 @@ bool begin_draw(int mode, bool indexed, int index_type, VkPrimitiveTopology* top
             // Vulkan forbids binding a pipeline while transform feedback is active, and requires an outside-render-pass
             // barrier between vkCmdEndTransformFeedbackEXT (counter write) and vkCmdBeginTransformFeedbackEXT (counter read).
             end_pass();
-            if (!ensure_pass()) return false;
+            if (!ensure_pass(g_want_depth_ro, g_prog_writes, g_depth_general, g_color_general, g_color_feedback)) return false;
             if (g_prog_writes || g_xfb_active) g_pass_unsafe = true;
         }
         if (!g_bound_pipeline) { g_pushed0.cb = VK_NULL_HANDLE; invalidate_bound_state(); }   // something else bound graphics state since: what set 0 holds is not known
@@ -7066,7 +7095,7 @@ void do_clear_color(const P_ClearColor& p) {
         // vkCmdClearAttachments ignores the colour write mask: a masked clear is a draw with that mask
         if (!g_mask_ready) { g_mask_ok = g_mask.init(device()); g_mask_ready = true; }
         const VkClearRect cr = full_rect();
-        if (g_mask_ok && g_mask.record(F->cb, P.color_fmt[p.target], P.ncolor, p.target, p.mask, p.kind, p.value, cr.rect, P.samples)) {
+        if (g_mask_ok && g_mask.record(F->cb, P.color_fmt, P.ncolor, P.depth_fmt, P.has_stencil, p.target, p.mask, p.kind, p.value, cr.rect, P.samples)) {
             static bool noted = false;
             if (!noted) { noted = true; NXLOG_I("nvn.replay", "replay: ClearColor with a partial channel mask (first): rt%u mask %x, drawn with that colour write mask", p.target, p.mask); }
             counters().clears.fetch_add(1, std::memory_order_relaxed);
@@ -8719,7 +8748,7 @@ void replay_shutdown() {
     g_spool_snap.clear();
     if (g_xfb_counter) device().destroy_buffer(g_xfb_counter);
     g_xfb_counter = gfx::Buffer();
-    g_xfb_began = g_xfb_active = g_xfb_have_counter = false;
+    g_xfb_began = g_xfb_active = g_xfb_have_counter = g_draw_xfb = false;
     g_xfb_slot_of.clear();
     std::memset(g_xfb_addr_of, 0, sizeof g_xfb_addr_of);
     g_xfb_slot_next = g_xfb_cur = 0;

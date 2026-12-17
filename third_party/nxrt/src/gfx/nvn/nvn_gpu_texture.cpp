@@ -845,10 +845,25 @@ float output_scale_now() {
 // maps, LUTs). Everything else, and every texture first used another way, keeps the NVN size.
 }  // namespace
 
+static int ladder_rung_top_width(int w, int h) {
+    static const int kRungs[][2] = {{1216, 684}, {1120, 632}, {1024, 576}};
+    for (const auto& r : kRungs) {
+        if (w == r[0] && h == r[1]) return 1280;
+        if (w == r[0] / 2 && h == r[1] / 2) return 640;
+    }
+    return 0;
+}
+
 float compute_attachment_scale(int w, int h, int target, int flags, bool compressed, int block_w, int block_h,
-                               float scene, float out, int out_min, int min_w, bool quality_set, int quality_out_h) {
-    if (scene == 1.0f && out == 1.0f && !quality_set) return 1.0f;
+                               float scene, float out, int out_min, int min_w, bool quality_set, int quality_out_h,
+                               bool lock_ladder) {
+    const int rung_top = lock_ladder ? ladder_rung_top_width(w, h) : 0;
+    if (scene == 1.0f && out == 1.0f && !quality_set && !rung_top) return 1.0f;
     float sc = w >= out_min ? out : scene;
+    // Neither side may pass the top rung's (16:9): 1120x632 is not 16:9, and scaled by its width alone it is 7 lines taller than a
+    // 2160p output (3840x2167). Clamp to the smaller of width and 16:9 height ratio.
+    if (rung_top)
+        sc = scene * std::min(static_cast<float>(rung_top) / static_cast<float>(w), static_cast<float>(rung_top) * 9.0f / 16.0f / static_cast<float>(h));
     // Output-side derivative targets (e.g. XC2's 1536x864 = 0.8 * 1080p) must not inherit `scene` (which assumes 720p base),
     // otherwise 4K native scales 1536x864 -> 4608x2592 and 1440p native scales it -> 3072x1728.
     if (w > 1280 && w < out_min && h > 720) sc = std::min(sc, out);
@@ -877,10 +892,9 @@ float compute_attachment_scale(int w, int h, int target, int flags, bool compres
     // not the IMAGE flag: the game sets it on every render target; storage use brings a scaled image back instead (tex_rescale)
     if (flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_VIDEO_DECODE)) return 1.0f;
     if (w < 32 || h < 32) return 1.0f;
-    // [gfx] render_scale_min_width (default 0): textures narrower than this keep their size. XC2 NS2 draws its 3D scene into a
-    // 1280x720 set (G-buffer, depth, 640x360 effect masks) one of which is a storage image, so the whole set falls back to 1x and
-    // the effects that mix it with scaled masks read every other pixel (a dot grid over the shadows). 1920 keeps that set together
-    // at 1x and scales the 1920x1080 post chain and the 3840x2160 targets: the upscaler then writes the 4K output directly.
+    // [gfx] render_scale_min_width (default 330): textures narrower than this keep their size.
+    // Textures narrower than 330 (e.g. 320x180 ambient occlusion masks and small bloom targets) stay at 1x
+    // so non-integer scaling doesn't produce screen-door/grass flicker on AMD RDNA (upstream #44).
     if (w < min_w) return 1.0f;
     // Power-of-two render targets (square shadow/probe maps and rectangular LUTs such as XC2's 512x256 toon ramps
     // t158/t159) are never screen-aspect scene targets. Scaling 512x256 by a non-integer render_scale (e.g. 1.333x ->
@@ -895,7 +909,7 @@ namespace {
 float attachment_scale(const Texture& t) {
     const float scene = render_scale_now(), out = output_scale_now();
     static const int out_min = static_cast<int>(nxrt::config_get_int("gfx", "output_min_width", 1920));
-    static const int min_w = static_cast<int>(nxrt::config_get_int("gfx", "render_scale_min_width", 0));
+    static const int min_w = static_cast<int>(nxrt::config_get_int("gfx", "render_scale_min_width", 330));
     const QualityScales& qs = quality_scales();
     const TextureBuilderInfo& b = t.b;
     // A selected scene size can also be the guest's output size, such as 1080p at 4K Performance.
@@ -905,7 +919,7 @@ float attachment_scale(const Texture& t) {
     const int blk_w = t.fmt ? t.fmt->block_w : 1;
     const int blk_h = t.fmt ? t.fmt->block_h : 1;
     float sc = compute_attachment_scale(b.width, b.height, b.target, b.flags, compressed, blk_w, blk_h,
-                                        scene, out, out_min, min_w, qs.set, qs.out_h);
+                                        scene, out, out_min, min_w, qs.set, qs.out_h, ladder_lock_active());
     if (t.is_display && b.width > 0 && b.height > 0) {
         const nxrt::nvn::GameViewportInfo gvi = nxrt::nvn::game_viewport_info();
         if (gvi.apply_present_crop && gvi.base_w > 0 && gvi.base_h > 0) {
@@ -1619,9 +1633,20 @@ TexGpu* tex_gpu_attachment(Texture* t) {
 
 TexGpu* tex_gpu_scaled(Texture* t, float scale) { return tex_or_null(t, scale); }
 
+bool ladder_lock_active() {
+    static const bool on = [] {
+        if (nxrt::gfx::tuning().game_handles_render_quality.load(std::memory_order_relaxed)) return false;
+        const nxrt::RenderQualityMode* m = nxrt::render_quality_mode(nxrt::config_get_str("upscale", "render_quality", "").c_str());
+        const bool lock = m ? m->share > 0.0 : nxrt::config_get_bool("upscale", "lock_render_size", false);
+        if (lock) NXLOG_I(kTag, "dynamic-resolution lock on (%s)", m ? "[upscale] render_quality" : "[upscale] lock_render_size");
+        return lock;
+    }();
+    return on;
+}
+
 bool attachment_scaling_active() {
     // At 1080p both scale settings can be 1 while the 4K post-process targets still shrink to 1080p.
-    return render_scale_now() != 1.0f || output_scale_now() != 1.0f || quality_output_height_live() != 0;
+    return render_scale_now() != 1.0f || output_scale_now() != 1.0f || quality_output_height_live() != 0 || ladder_lock_active();
 }
 
 bool has_scaled_non_display_textures() {
