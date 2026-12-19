@@ -1,5 +1,5 @@
 {
-  "version": "0.1.0",
+  "version": "0.1.1",
   "slug": "xc3n2",
   "title": "Xenoblade Chronicles 3 - Switch 2 Edition",
   "display_title": "Xenoblade Chronicles 3 - Switch 2 Edition",
@@ -14,6 +14,8 @@
   "supports_framegen": false,
   "data_slug": "xc3n2-ps5",
   "ini_name": "xc3n2.ini",
+  "has_gui": false,
+  "headless": true,
   "runtime_lib": "libxc3n2rt_ps5.a",
   "xlate_bin": "xc3n2_xlate",
   "env_prefix": "XC3N2",

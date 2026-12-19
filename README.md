@@ -3,6 +3,7 @@
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg)](LICENSE)
 [![Target: PS5 RADV NAVI21](https://img.shields.io/badge/Target-PS5%20Fat%2FSlim%2FPro%20(RADV%20NAVI21)-00439C.svg)](docs/ps5_vk_caps.json)
 [![Title ID: PPSA89208](https://img.shields.io/badge/Title%20ID-PPSA89208-1F6FEB.svg)](port_config.json)
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-Cloudiny-FFDD00?logo=buy-me-a-coffee&logoColor=black)](https://buymeacoffee.com/Cloudiny)
 
 Native **PlayStation 5 (`x86_64-sie-ps5`)** static recompilation port of **Xenoblade Chronicles 3 – Nintendo Switch 2 Edition (`v3.0.0`)** powered by our self-contained **`nxrecomp` + `nxrt`** runtime, native **Vulkan 1.3 (Mesa RADV NAVI21)**, native PS5 **4K VP9** hardware-friendly decoding, **DualSense** PlayStation prompts, and **ShadowMountPlus** All-in-One `.ffpkg` (UFS2) packaging — **zero emulation, zero copyrighted game files in this repository**.
 
@@ -10,12 +11,13 @@ Native **PlayStation 5 (`x86_64-sie-ps5`)** static recompilation port of **Xenob
 
 ---
 
-## Quick Start — Desktop Builder (Windows 10/11 & Linux)
+## Quick Start — PS5RecompHub (Windows 10/11 & Linux)
 
-- **Windows 10 / 11:** Download and launch **[`PS5RecompHub` (`Cloudiny/ps5-recomp-windows`)](https://github.com/Cloudiny/ps5-recomp-windows/releases)** (one universal offline WSL2 + `ps5-kit-v1` hub for all Cloudiny PS5 ports), select **`PPSA89208` — Xenoblade Chronicles 3: Switch 2 Edition**, and click **Launch →**.
-- **Linux (`x86_64`):** Download **`PS5Xc3n2Builder-v0.1.0-linux-x64.AppImage`** from [Releases](https://github.com/Cloudiny/xc3n2-ps5-recomp/releases) (or launch it through [`PS5RecompHub`](https://github.com/Cloudiny/ps5-recomp-windows/releases)).
+- **Windows 10 / 11 & Linux (Recommended):** Download and launch **[`PS5RecompHub` (`Cloudiny/ps5-recomp-windows`)](https://github.com/Cloudiny/ps5-recomp-windows/releases)** (one universal offline WSL2 + `ps5-kit-v1` hub for all Cloudiny PS5 ports), select **`PPSA89208` — Xenoblade Chronicles 3: Switch 2 Edition**, and click **Launch →**. The Hub automatically downloads and SHA-256-verifies this repository's headless `.AppImage` engine.
 
-> **ES:** En **Windows 10/11**, usa el hub universal **[`PS5RecompHub`](https://github.com/Cloudiny/ps5-recomp-windows/releases)**, elige **`PPSA89208`** y haz clic en **Launch →** (descarga y verifica por SHA-256 el `.AppImage` de este repositorio automáticamente). En **Linux**, ejecuta directamente el `.AppImage` de [Releases](https://github.com/Cloudiny/xc3n2-ps5-recomp/releases) o ábrelo desde el mismo hub.
+> **ES:** En **Windows 10/11 y Linux**, usa el hub universal **[`PS5RecompHub`](https://github.com/Cloudiny/ps5-recomp-windows/releases)**, elige **`PPSA89208`** y haz clic en **Launch →** (descarga y verifica por SHA-256 el motor `.AppImage` headless de este repositorio automáticamente).
+>
+> *Optional / Opcional:* All Cloudiny PS5 ports are 100% free and open-source. If you enjoy this work and want to support future ports, you can optionally [Buy Me a Coffee](https://buymeacoffee.com/Cloudiny).
 
 ---
 

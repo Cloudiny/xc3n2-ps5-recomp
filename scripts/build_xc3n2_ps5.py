@@ -20,6 +20,38 @@ SDK_ROOT = (PROJECT_ROOT / "third_party" / "ps5-sdk").resolve()
 NXRT = PROJECT_ROOT / "third_party" / "nxrt"
 WORK_DEFAULT = Path("/mnt/Games/Juegos/Switch 2/Xenoblade 3/Out-PS5/.work")
 
+
+def _read_mem_available_mib() -> int | None:
+    """Read live Linux MemAvailable in MiB from /proc/meminfo (None if unavailable)."""
+    try:
+        with open("/proc/meminfo", encoding="ascii", errors="ignore") as fh:
+            for line in fh:
+                if line.startswith("MemAvailable:"):
+                    parts = line.split()
+                    if len(parts) >= 2:
+                        return int(parts[1]) // 1024
+    except (OSError, ValueError):
+        return None
+    return None
+
+
+def default_jobs(
+    budget_mib: int = 512,
+    reserve_mib: int = 1024,
+    *,
+    cpu_count: int | None = None,
+    mem_available_mib: int | None = None,
+) -> int:
+    """Compute parallel clang worker count from live MemAvailable (Golden Rule §12c)."""
+    cpus = max(1, cpu_count if cpu_count is not None else (os.cpu_count() or 4))
+    cpu_target = max(1, cpus - 2) if cpus > 4 else cpus
+    avail = _read_mem_available_mib() if mem_available_mib is None else mem_available_mib
+    if avail is None:
+        return cpu_target
+    usable = max(0, avail - reserve_mib)
+    mem_cap = max(1, usable // max(1, budget_mib))
+    return max(1, min(cpu_target, mem_cap))
+
 # TUs replaced by native ps5/ backends or excluded as PC/Linux/NVIDIA/Intel-only (Golden Rule §18.1 & §19.1)
 SKIP_RUNTIME_SRC = {
     "mem/memory.cpp",
@@ -118,10 +150,16 @@ def main() -> int:
         help="Path to third_party/ps5-sdk",
     )
     ap.add_argument("--out-dir", type=Path, default=None, help="Output PS5 title dir (default: out/<TITLE_ID>)")
-    ap.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 4) - 2))
+    ap.add_argument(
+        "--jobs",
+        type=int,
+        default=None,
+        help="Parallel clang jobs (default: auto-sized from live MemAvailable, ~512 MiB/worker + 1 GiB headroom)",
+    )
     ap.add_argument("--compile-only", action="store_true", help="Compile runtime TUs and report status without linking")
     args = ap.parse_args()
 
+    jobs = args.jobs if (args.jobs is not None and args.jobs > 0) else default_jobs()
     work_dir = args.work_dir.resolve()
     sdk_root = args.sdk_dir.resolve()
     tp = PROJECT_ROOT / "third_party"
@@ -244,8 +282,10 @@ def main() -> int:
     t0 = time.monotonic()
     built = cached = 0
     failures: list[tuple[Path, str]] = []
-    with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as ex:
-        futs = [ex.submit(compile_tu, clang, common_flags, s, o, e) for s, o, e in tus]
+    # Schedule largest runtime TUs first (LPT) while keeping `tus` order deterministic for ld.lld
+    compile_order = sorted(tus, key=lambda item: (-item[0].stat().st_size if item[0].is_file() else 0, item[0].name))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as ex:
+        futs = [ex.submit(compile_tu, clang, common_flags, s, o, e) for s, o, e in compile_order]
         for fut in concurrent.futures.as_completed(futs):
             src, ok, msg = fut.result()
             if not ok:

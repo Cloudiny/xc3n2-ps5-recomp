@@ -15,6 +15,7 @@ Generated files, in <outdir>:
 """
 import bisect
 import collections
+import gc
 import multiprocessing
 import os
 import re
@@ -758,12 +759,26 @@ def lift_module(spec, outdir, jobs=8, shards=0, bucket=0xC000, log=print):
             spec['cs_alien'] = cs_alien
             spec['nonabi'] = nonabi
             spec['ends'] = {a: env.ends.get(a, env.extent(a)) for a in all_funcs}
+            # Free discovery structures before forking C++ emission workers (Golden Rule §12c)
+            alien_of.clear()
+            known.clear()
+            listed.clear()
+            nonabi_set.clear()
             if pool:
                 pool.close()
+                pool.join()
+                gc.collect()
                 pool = multiprocessing.Pool(jobs, _worker_init, (spec,))
                 mapper = pool.imap_unordered
             else:
+                gc.collect()
                 _worker_init(spec)
+        else:
+            alien_of.clear()
+            known.clear()
+            listed.clear()
+            nonabi_set.clear()
+            gc.collect()
         # shard assignment
         sizes = {a: max(1, (spec['ends'][a] - a) // 4) for a in all_funcs}
         groups = collections.OrderedDict()

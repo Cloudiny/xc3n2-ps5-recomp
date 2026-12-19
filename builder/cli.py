@@ -517,6 +517,97 @@ def _write_xc3n2_runtime_ini(
     return ini_path
 
 
+def _link_or_copy_file(src: Path, dst: Path) -> None:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if dst.exists() or dst.is_symlink():
+        if dst.is_file() and not dst.is_symlink():
+            try:
+                if os.path.samefile(src, dst):
+                    return
+            except OSError:
+                pass
+        dst.unlink()
+    if src.is_symlink():
+        src = src.resolve(strict=True)
+    try:
+        os.link(src, dst)
+    except OSError:
+        shutil.copyfile(src, dst)
+
+
+def _link_or_copy_tree_loose(src_dir: Path, dst_dir: Path) -> int:
+    count = 0
+    for item in sorted(src_dir.rglob("*")):
+        if not item.is_file():
+            continue
+        rel = item.relative_to(src_dir)
+        _link_or_copy_file(item, dst_dir / rel)
+        count += 1
+    return count
+
+
+def _stage_xc3n2_loose_data_dir(
+    *,
+    title_dir: Path,
+    effective_game_dir: Path,
+    include_shaders: bool,
+    log_cb=None,
+) -> Path:
+    """Stage complete sibling data_<data_slug_underscored>/ payload for Loose Files builds (Golden Rule §12b)."""
+    data_dir = title_dir.parent / f"data_{DATA_SLUG.replace('-', '_')}"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    staged_files = 0
+
+    for name in (INI_NAME, "skip_fs.txt"):
+        src = title_dir / name
+        if src.is_file():
+            _link_or_copy_file(src, data_dir / name)
+            staged_files += 1
+
+    if include_shaders:
+        pack_src = title_dir / "shader_cache.preload.pack"
+        if pack_src.is_file():
+            _link_or_copy_file(pack_src, data_dir / "shader_cache.preload.pack")
+            staged_files += 1
+        tsv_src = title_dir / "shader_cache" / "results.tsv"
+        if tsv_src.is_file():
+            _link_or_copy_file(tsv_src, data_dir / "shader_cache" / "results.tsv")
+            staged_files += 1
+
+    game_dst = data_dir / "game"
+    has_s2_layout = (effective_game_dir / "program" / "1" / "exefs").is_dir()
+    if has_s2_layout:
+        staged_files += _link_or_copy_tree_loose(
+            effective_game_dir / "program" / "1" / "exefs",
+            game_dst / "program" / "1" / "exefs",
+        )
+        if (effective_game_dir / "program" / "1" / "romfs").is_dir():
+            staged_files += _link_or_copy_tree_loose(
+                effective_game_dir / "program" / "1" / "romfs",
+                game_dst / "program" / "1" / "romfs",
+            )
+        if (effective_game_dir / "dlc").is_dir():
+            staged_files += _link_or_copy_tree_loose(
+                effective_game_dir / "dlc",
+                game_dst / "dlc",
+            )
+    else:
+        if (effective_game_dir / "exefs").is_dir():
+            staged_files += _link_or_copy_tree_loose(
+                effective_game_dir / "exefs",
+                game_dst / "exefs",
+            )
+        if (effective_game_dir / "romfs").is_dir():
+            staged_files += _link_or_copy_tree_loose(
+                effective_game_dir / "romfs",
+                game_dst / "romfs",
+            )
+
+    if log_cb is not None:
+        log_cb(f"[loose] Staged complete PS5 data payload -> {data_dir} ({staged_files} files)")
+    return data_dir
+
+
 def _run_xc3n2_switch2_pipeline(
     *,
     effective_game_dir: Path,
@@ -631,21 +722,22 @@ def _run_xc3n2_switch2_pipeline(
             )
             sig_file.write_text(expected_sites_sig + "\n", encoding="utf-8")
 
-        # 2. Cross-compile lifted C++20 shards -> PS5 static archives
+        # 2. Cross-compile lifted C++20 shards -> PS5 static archives (post-codegen MemAvailable sizing)
         _log(f"[lifted] Cross-compiling 7 PS5 lifted archives -> {lifted_ps5_dir}...")
+        lifted_cmd = [
+            sys.executable,
+            str(PROJECT_ROOT / "scripts" / "build_xc3n2_lifted_ps5.py"),
+            "--lift-dir",
+            str(lift_dir),
+            "--out-dir",
+            str(lifted_ps5_dir),
+            "--sdk-dir",
+            str(sdk_dir),
+        ]
+        if jobs is not None:
+            lifted_cmd.extend(["--jobs", str(jobs)])
         _run_logged(
-            [
-                sys.executable,
-                str(PROJECT_ROOT / "scripts" / "build_xc3n2_lifted_ps5.py"),
-                "--lift-dir",
-                str(lift_dir),
-                "--out-dir",
-                str(lifted_ps5_dir),
-                "--sdk-dir",
-                str(sdk_dir),
-                "--jobs",
-                worker_jobs,
-            ],
+            lifted_cmd,
             cwd=sub_cwd,
             env=env,
             log_cb=log_cb,
@@ -653,19 +745,20 @@ def _run_xc3n2_switch2_pipeline(
 
     # 3. Compile universal nxrt + native PS5 backends and link signed FSELF eboot.bin + param.json + xc3n2.ini
     _log(f"[link] Building signed PS5 FSELF -> {title_dir / 'eboot.bin'}...")
+    rt_cmd = [
+        sys.executable,
+        str(PROJECT_ROOT / "scripts" / "build_xc3n2_ps5.py"),
+        "--work-dir",
+        str(sub_cwd),
+        "--sdk-dir",
+        str(sdk_dir),
+        "--out-dir",
+        str(title_dir),
+    ]
+    if jobs is not None:
+        rt_cmd.extend(["--jobs", str(jobs)])
     _run_logged(
-        [
-            sys.executable,
-            str(PROJECT_ROOT / "scripts" / "build_xc3n2_ps5.py"),
-            "--work-dir",
-            str(sub_cwd),
-            "--sdk-dir",
-            str(sdk_dir),
-            "--out-dir",
-            str(title_dir),
-            "--jobs",
-            worker_jobs,
-        ],
+        rt_cmd,
         cwd=sub_cwd,
         env=env,
         log_cb=log_cb,
@@ -773,7 +866,7 @@ def _run_xc3n2_switch2_pipeline(
     generate_port_artwork(title_dir / "sce_sys", options=artwork_options)
     generate_ps5_home_dds(title_dir / "sce_sys", options=artwork_options)
 
-    # 5. Optional All-in-One UFS2 .ffpkg packaging + fsck_ufs -nf verification
+    # 5. Optional All-in-One UFS2 .ffpkg packaging OR complete Loose-Files sibling data_<slug>/ staging (Rule 12b)
     if build_ffpkg_out is not None:
         shader_src = (
             title_dir
@@ -786,6 +879,13 @@ def _run_xc3n2_switch2_pipeline(
             shader_cache_dir=shader_src,
             out_ffpkg=build_ffpkg_out,
             progress_cb=log_cb,
+        )
+    else:
+        _stage_xc3n2_loose_data_dir(
+            title_dir=title_dir,
+            effective_game_dir=effective_game_dir,
+            include_shaders=include_shaders,
+            log_cb=log_cb,
         )
     return title_dir / "eboot.bin"
 
@@ -853,7 +953,7 @@ def run_build_pipeline(
 
     effective_game_dir = game_dir
     if not eboot_only and (game_dir.is_file() or not _has_exefs(game_dir)):
-        extract_work = (sub_cwd / "extracted-dumps") if using_custom_title else (title_dir.parent / "extracted-dumps")
+        extract_work = sub_cwd / "extracted-dumps"
         effective_game_dir = resolve_game_source(
             game_dir,
             work_dir=extract_work,

@@ -197,7 +197,7 @@ def dispatch(action: str, options: dict[str, Any]) -> Any:
         _emit_progress(5, "[1/7] Resolving game dump...")
         resolved_game = game_source.resolve_game_source(
             raw_game,
-            work_dir=title_dir.parent / "extracted-dumps",
+            work_dir=title_dir / ".work" / "extracted-dumps",
             upstream_root=cli.resolve_upstream_root(),
             keys_path=options.get("keys_path"),
             log_cb=_log_build,
@@ -238,6 +238,7 @@ def dispatch(action: str, options: dict[str, Any]) -> Any:
         artwork_options=_artwork_options_from_dict(options),
         keys_path=options.get("keys_path"),
         build_ffpkg_out=ffpkg_target,
+        eboot_only=bool(options.get("eboot_only", False)),
         log_cb=_log_build,
     )
 

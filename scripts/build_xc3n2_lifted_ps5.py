@@ -19,6 +19,43 @@ SDK_ROOT = (PROJECT_ROOT / "third_party" / "ps5-sdk").resolve()
 MODULES = ("rtld", "subsdk0", "subsdk3", "subsdk1", "subsdk2", "sdk", "main")
 
 
+def _read_mem_available_mib() -> int | None:
+    """Read live Linux MemAvailable in MiB from /proc/meminfo (None if unavailable)."""
+    try:
+        with open("/proc/meminfo", encoding="ascii", errors="ignore") as fh:
+            for line in fh:
+                if line.startswith("MemAvailable:"):
+                    parts = line.split()
+                    if len(parts) >= 2:
+                        return int(parts[1]) // 1024
+    except (OSError, ValueError):
+        return None
+    return None
+
+
+def default_jobs(
+    budget_mib: int = 768,
+    reserve_mib: int = 1024,
+    *,
+    cpu_count: int | None = None,
+    mem_available_mib: int | None = None,
+) -> int:
+    """Compute parallel clang worker count from live MemAvailable (Golden Rule §12c)."""
+    cpus = max(1, cpu_count if cpu_count is not None else (os.cpu_count() or 4))
+    cpu_target = max(1, cpus - 2) if cpus > 4 else cpus
+    avail = _read_mem_available_mib() if mem_available_mib is None else mem_available_mib
+    if avail is None:
+        return cpu_target
+    usable = max(0, avail - reserve_mib)
+    mem_cap = max(1, usable // max(1, budget_mib))
+    return max(1, min(cpu_target, mem_cap))
+
+
+def sort_sources_lpt(srcs: list[Path]) -> list[Path]:
+    """Order largest lifted C++ shards first (LPT) to avoid a single-core compile tail."""
+    return sorted(srcs, key=lambda p: (-p.stat().st_size if p.is_file() else 0, p.name))
+
+
 def compile_one(
     clang: Path,
     sysroot: Path,
@@ -84,10 +121,16 @@ def main() -> int:
         default=Path(os.environ.get("PS5_SDK_SRC") or (PROJECT_ROOT / "third_party" / "ps5-sdk")),
         help="Path to third_party/ps5-sdk",
     )
-    ap.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 4) - 2))
+    ap.add_argument(
+        "--jobs",
+        type=int,
+        default=None,
+        help="Parallel clang jobs (default: auto-sized from live MemAvailable, ~768 MiB/worker + 1 GiB headroom)",
+    )
     ap.add_argument("--modules", nargs="*", default=list(MODULES), help="Subset of modules to compile")
     args = ap.parse_args()
 
+    jobs = args.jobs if (args.jobs is not None and args.jobs > 0) else default_jobs()
     sdk_root = args.sdk_dir.resolve()
     clang = sdk_root / "tools" / "bin" / "clang"
     ar_bin = sdk_root / "tools" / "bin" / "llvm-ar"
@@ -104,12 +147,14 @@ def main() -> int:
             return 1
         obj_dir = args.out_dir / "obj" / mod
         objs = [obj_dir / (s.stem + ".o") for s in srcs]
+        # Schedule largest shards first (LPT) while keeping `objs` deterministic for llvm-ar
+        compile_order = [(s, obj_dir / (s.stem + ".o")) for s in sort_sources_lpt(srcs)]
         mt0 = time.monotonic()
         built = cached = failed = 0
-        with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as ex:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as ex:
             futs = [
                 ex.submit(compile_one, clang, sysroot, s, o, mod_dir, recomp_inc)
-                for s, o in zip(srcs, objs)
+                for s, o in compile_order
             ]
             for fut in concurrent.futures.as_completed(futs):
                 src, ok, state = fut.result()
