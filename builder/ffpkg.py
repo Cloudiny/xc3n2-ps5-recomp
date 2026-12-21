@@ -157,11 +157,17 @@ def build_ffpkg(
 
         if has_s2_layout:
             n_ex = _link_or_copy_tree(game_dir / "program" / "1" / "exefs", stage_dir / "game" / "program" / "1" / "exefs")
+            romfs_stage = stage_dir / "game" / "program" / "1" / "romfs"
+            romfs_stage.mkdir(parents=True, exist_ok=True)
             if (game_dir / "program" / "1" / "romfs").is_dir():
-                n_rm = _link_or_copy_tree(game_dir / "program" / "1" / "romfs", stage_dir / "game" / "program" / "1" / "romfs")
+                n_rm = _link_or_copy_tree(game_dir / "program" / "1" / "romfs", romfs_stage)
+                if n_rm == 0:
+                    (romfs_stage / "dummy.bin").write_bytes(b"dummy")
+                    n_rm = 1
                 romfs_desc = f"Switch 2 program/1/romfs ({n_rm} files)"
             else:
-                raise FileNotFoundError(f"Missing program/1/romfs/ under {game_dir}")
+                (romfs_stage / "dummy.bin").write_bytes(b"dummy")
+                romfs_desc = "Switch 2 program/1/romfs (1 placeholder)"
             if (game_dir / "dlc").is_dir():
                 n_dlc = _link_or_copy_tree(game_dir / "dlc", stage_dir / "game" / "dlc")
                 romfs_desc += f" + dlc ({n_dlc} files)"

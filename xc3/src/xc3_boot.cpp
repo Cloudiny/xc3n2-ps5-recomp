@@ -308,6 +308,11 @@ int main(int argc, char **argv) {
         ::mkdir(data_root.c_str(), 0777);
         ::mkdir((data_root + "/logs").c_str(), 0777);
         ::mkdir((data_root + "/shader_cache").c_str(), 0777);
+        /* Issue #6: Ensure writable loose-files romfs dir exists (e.g. .nup dumps with empty program/1/romfs)
+         * so fsp-srv never fails with 0x7D402 / PathNotFound when all archives live under game/dlc/. */
+        if (!is_app0 && !romfs_dir.empty()) {
+            ::mkdir(romfs_dir.c_str(), 0777);
+        }
         ::unlink((data_root + "/exit.flag").c_str());
         ::chdir(data_root.c_str());
         if (logp.empty()) logp = data_root + "/logs/xc3n2.log";
@@ -327,7 +332,8 @@ int main(int argc, char **argv) {
         setenv("NXRT_NVN_PIPELINE_CACHE", (data_root + "/pipeline_cache.bin").c_str(), 0);
         setenv("NXRT_NVN_SKIP_FS_FILE", skip_fs_path.c_str(), 0);
         setenv("NXRT_NVN_GPL", "false", 0);
-        setenv("NXRT_NVN_TEX_PREP_MB", "32", 0);
+        /* Issue #9: Do NOT force NXRT_NVN_TEX_PREP_MB via env here, because env overrides [nvn] tex_prep_mb
+         * in xc3n2.ini (and 4K DMEM trim config_set below). Default 32 MiB is applied post-init if unset. */
         setenv("NXRT_NVN_ASYNC_PIPELINE_THREADS", "1", 0);
         setenv("NXRT_HID_ALL_LIFOS", "1", 0);
         setenv("NXRT_SCHED_RENDER_PLACE", "off", 1);
@@ -378,16 +384,20 @@ int main(int argc, char **argv) {
         // app_memory_mb to 7680 MiB in 4K keeps XC3 NS2 loading cleanly (~7.1 GiB) with DMEM headroom.
         const bool ps5_is_4k = (ps5_res.find("2160") != std::string::npos || ps5_res.find("3840") != std::string::npos);
         const int64_t cur_app_mb = nxrt::config_get_int("memory", "app_memory_mb", 0);
+        const int64_t cur_tex_prep_mb = nxrt::config_get_int("nvn", "tex_prep_mb", 0);
         if (ps5_is_4k) {
             const int64_t cap_4k = (cur_app_mb > 0 && cur_app_mb < 7680) ? cur_app_mb : 7680;
-            char mb_buf[32];
+            const int64_t cap_tp = (cur_tex_prep_mb > 0 && cur_tex_prep_mb < 16) ? cur_tex_prep_mb : 16;
+            char mb_buf[32], tp_buf[32];
             std::snprintf(mb_buf, sizeof(mb_buf), "%lld", static_cast<long long>(cap_4k));
+            std::snprintf(tp_buf, sizeof(tp_buf), "%lld", static_cast<long long>(cap_tp));
             nxrt::config_set("memory", "app_memory_mb", mb_buf);
-            nxrt::config_set("nvn", "tex_prep_mb", "16");
-            NXLOG_I("xc3n2", "PS5 4K DMEM trim: [memory] app_memory_mb = %lld MiB, tex_prep_mb = 16",
-                    static_cast<long long>(cap_4k));
-        } else if (cur_app_mb <= 0) {
-            nxrt::config_set("memory", "app_memory_mb", "8192");
+            nxrt::config_set("nvn", "tex_prep_mb", tp_buf);
+            NXLOG_I("xc3n2", "PS5 4K DMEM trim: [memory] app_memory_mb = %lld MiB, tex_prep_mb = %lld",
+                    static_cast<long long>(cap_4k), static_cast<long long>(cap_tp));
+        } else {
+            if (cur_app_mb <= 0) nxrt::config_set("memory", "app_memory_mb", "8192");
+            if (cur_tex_prep_mb <= 0) nxrt::config_set("nvn", "tex_prep_mb", "32");
         }
     }
 #endif

@@ -488,8 +488,7 @@ def _write_xc3n2_runtime_ini(
     app_mb = 7680 if is_4k else 8192
     tex_prep_mb = 16 if is_4k else 32
     hud_idx = _XC3N2_HUD_POS_INT.get(str(fps_hud_pos).lower(), 4) if fps_hud else 0
-    fps60 = 1 if hz == 60 else 0
-    fps120 = 1 if hz >= 120 else 0
+    fps60 = 1 if hz >= 60 else 0
     ini_text = (
         "[system]\n"
         "language = auto\n\n"
@@ -498,8 +497,7 @@ def _write_xc3n2_runtime_ini(
         "[xc3n2]\n"
         f"render = {norm_res}\n"
         f"output = {norm_res}\n"
-        f"fps60 = {fps60}\n"
-        f"fps120 = {fps120}\n\n"
+        f"fps60 = {fps60}\n\n"
         "[memory]\n"
         "heap_gb = 10\n"
         f"app_memory_mb = {app_mb}\n\n"
@@ -581,11 +579,22 @@ def _stage_xc3n2_loose_data_dir(
             effective_game_dir / "program" / "1" / "exefs",
             game_dst / "program" / "1" / "exefs",
         )
+        romfs_dst = game_dst / "program" / "1" / "romfs"
+        romfs_dst.mkdir(parents=True, exist_ok=True)
+        romfs_staged = 0
         if (effective_game_dir / "program" / "1" / "romfs").is_dir():
-            staged_files += _link_or_copy_tree_loose(
+            romfs_staged = _link_or_copy_tree_loose(
                 effective_game_dir / "program" / "1" / "romfs",
-                game_dst / "program" / "1" / "romfs",
+                romfs_dst,
             )
+            staged_files += romfs_staged
+        # Issue #6: .nup dumps have an empty program/1/romfs (all archives live under dlc/010074F013263009/romfs).
+        # Write a 5-byte dummy.bin marker when empty so WSL2->Windows sync and PS5 FTP preserve program/1/romfs/.
+        if romfs_staged == 0:
+            dummy = romfs_dst / "dummy.bin"
+            if not dummy.is_file():
+                dummy.write_bytes(b"dummy")
+            staged_files += 1
         if (effective_game_dir / "dlc").is_dir():
             staged_files += _link_or_copy_tree_loose(
                 effective_game_dir / "dlc",

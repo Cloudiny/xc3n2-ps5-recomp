@@ -78,8 +78,8 @@ constexpr const char *kResShort[2] = {
     "4K",
 };
 
-constexpr double kFpsTargets[3] = {30.0, 60.0, 0.0};
-constexpr const char *kFpsLabels[3] = {"30 FPS (Native)", "60 FPS", "Uncapped"};
+constexpr double kFpsTargets[2] = {30.0, 60.0};
+constexpr const char *kFpsLabels[2] = {"30 FPS", "60 FPS"};
 
 /* Apply Fire Emblem: Fortune's Weave slate-teal & gold theme to ImGui */
 void apply_xc3n2_theme(ImGuiStyle &st) {
@@ -402,11 +402,11 @@ struct Overlay::Impl {
                 (void)config_write("am", "resolution", dim);
                 status_msg = "Saved to xc3n2.ini (applies on restart).";
             }
-            if (ImGui::Combo("Frame Rate Target", &fps_idx, kFpsLabels, 3)) {
+            if (ImGui::Combo("Frame Rate Cap", &fps_idx, kFpsLabels, 2)) {
+                fps_idx = std::clamp(fps_idx, 0, 1);
                 if (ctx.limiter) ctx.limiter->set_target_fps(kFpsTargets[fps_idx]);
                 (void)config_write("xc3n2", "fps60", fps_idx == 1 ? "true" : "false");
-                (void)config_write("xc3n2", "fps120", fps_idx == 2 ? "true" : "false");
-                status_msg = "Frame rate target updated & saved.";
+                status_msg = "Frame rate cap updated & saved.";
             }
 
             static constexpr const char *kUpscaleLabels[3] = {"Off (Native)", "FSR 1 (EASU + RCAS)", "NIS (Spatial)"};
@@ -507,9 +507,8 @@ std::unique_ptr<Overlay> Overlay::create(const Context &ctx, std::string *error)
         const std::string ren = config_get_str("xc3n2", "render", "2560x1440");
         if (ren.find("2160") != std::string::npos || ren.find("3840") != std::string::npos) s.res_idx = 1;
         else s.res_idx = 0; /* 1440P > 4K default */
-        if (config_get_bool("xc3n2", "fps120", false) || config_get_bool("xc3n2", "fps240", false)) s.fps_idx = 2;
-        else if (config_get_bool("xc3n2", "fps60", true)) s.fps_idx = 1;
-        else s.fps_idx = 0;
+        s.fps_idx = config_get_bool("xc3n2", "fps60", true) ? 1 : 0;
+        if (ctx.limiter) ctx.limiter->set_target_fps(kFpsTargets[s.fps_idx]);
         const std::string um = config_get_str("upscale", "mode", "off");
         if (um == "fsr1" || um == "spatial") s.upscale_idx = 1;
         else if (um == "nis") s.upscale_idx = 2;

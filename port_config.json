@@ -1,5 +1,5 @@
 {
-  "version": "0.1.1",
+  "version": "0.1.2",
   "slug": "xc3n2",
   "title": "Xenoblade Chronicles 3 - Switch 2 Edition",
   "display_title": "Xenoblade Chronicles 3 - Switch 2 Edition",
@@ -10,6 +10,8 @@
   "gamebanana_game_id": 0,
   "default_res": "2560x1440",
   "default_fps_cap": 60,
+  "default_framegen": "off",
+  "default_fps_hud": true,
   "default_hud_pos": "bottom_left",
   "supports_framegen": false,
   "data_slug": "xc3n2-ps5",

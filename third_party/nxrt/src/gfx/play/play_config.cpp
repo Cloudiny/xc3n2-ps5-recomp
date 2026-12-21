@@ -401,6 +401,11 @@ bool apply_fixed(Sec sec, const std::string& k, const std::string& v, Settings* 
         case Sec::Fps:
             if (k == "show") return set_bool(&s->fps.show);
             if (k == "key") {
+                const std::string lv = lower(v);
+                if (lv.empty() || lv == "none" || lv == "unbound") {
+                    s->fps.key = InputId{};
+                    return true;
+                }
                 InputId id;
                 if (!parse_input(v, &id) || id.kind != InKind::Key) {
                     *msg = "key must be a keyboard key name (F2, Tab, Left Ctrl ...), got '" + v + "'";
@@ -1048,7 +1053,7 @@ std::string format_settings(const Settings& s) {
 
     o += "\n[fps]\n";
     kv("show", flag(s.fps.show));
-    kv("key", input_name(s.fps.key));
+    if (const std::string fps_key = input_name(s.fps.key); !fps_key.empty()) kv("key", fps_key);
     kv("corner", corner_name(s.fps.corner));
     kv("detail", std::to_string(s.fps.detail));
     kv("in_screenshots", flag(s.fps.in_screenshots));

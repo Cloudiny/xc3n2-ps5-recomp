@@ -66,7 +66,36 @@ def test_stage_loose_data_dir_stages_complete_switch2_payload(tmp_path: Path) ->
     assert (data_dir / "game" / "dlc" / "010074F013263009" / "romfs" / "bf3.arh").read_bytes() == b"ARH0"
 
 
+def test_stage_loose_data_dir_preserves_empty_program_romfs_issue6(tmp_path: Path) -> None:
+    """Issue #6: .nup dumps have an empty program/1/romfs; staging must preserve it with dummy.bin."""
+    title_dir = tmp_path / "PPSA89208-vulkan"
+    title_dir.mkdir(parents=True)
+    (title_dir / "xc3n2.ini").write_text("[system]\nlanguage = auto\n", encoding="utf-8")
+
+    game_dir = tmp_path / "dump_nup"
+    (game_dir / "program" / "1" / "exefs").mkdir(parents=True)
+    (game_dir / "program" / "1" / "exefs" / "main").write_bytes(b"NSO0")
+    (game_dir / "program" / "1" / "romfs").mkdir(parents=True)  # intentionally empty
+    (game_dir / "dlc" / "010074F013263009" / "romfs").mkdir(parents=True)
+    (game_dir / "dlc" / "010074F013263009" / "romfs" / "bf3.ard").write_bytes(b"ARD0")
+
+    data_dir = cli._stage_xc3n2_loose_data_dir(
+        title_dir=title_dir,
+        effective_game_dir=game_dir,
+        include_shaders=False,
+    )
+    romfs_dir = data_dir / "game" / "program" / "1" / "romfs"
+    assert romfs_dir.is_dir()
+    assert (romfs_dir / "dummy.bin").is_file()
+    assert (romfs_dir / "dummy.bin").read_bytes() == b"dummy"
+
+
 def test_port_config_declares_headless_hub_engine() -> None:
     cfg = json.loads((Path(__file__).resolve().parent.parent / "port_config.json").read_text(encoding="utf-8"))
     assert cfg["has_gui"] is False
     assert cfg["headless"] is True
+    assert cfg["default_res"] == "2560x1440"
+    assert cfg["default_fps_cap"] == 60
+    assert cfg["default_framegen"] == "off"
+    assert cfg["default_fps_hud"] is True
+    assert cfg["default_hud_pos"] == "bottom_left"
